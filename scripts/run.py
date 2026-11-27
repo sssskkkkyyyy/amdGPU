@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 def main():
@@ -57,7 +58,16 @@ def main():
                     "visibility": {k: env.get(k) for k in ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"]}}
         (out / "run.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         if any(codes):
-            raise SystemExit("Benchmark failed; inspect role logs")
+            for (name, device, direction), code in zip(roles, codes):
+                if code:
+                    log = out / (name + ".log")
+                    print(f"{name}: device={device} direction={direction} exit_code={code}",
+                          file=sys.stderr)
+                    print(f"Log: {log.resolve()}", file=sys.stderr)
+                    print(log.read_text(encoding="utf-8", errors="replace")[-12000:]
+                          or "(empty stderr; process may have terminated before reporting an error)",
+                          file=sys.stderr)
+            raise SystemExit("Benchmark failed; do not summarize this run. See errors above.")
         print(out)
     finally:
         for process in processes:

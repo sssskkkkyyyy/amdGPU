@@ -2,7 +2,36 @@
 
 本地维护代码，通过 Git 同步到 Linux ROCm 服务器运行。当前提供 H2D/D2H 单卡基线与双进程共跑，支持不同 GPU 和同一 GPU。硬件访问和时间测量均在服务器进行。
 
-## 依赖与编译
+## 当前无 GPU 访问权限时运行
+
+当前路线使用 Python 标准库，在用户自己的主机内存缓冲区上测量复制耗时。
+无需编译 HIP，无需打开 /dev/kfd。先采集静态环境并运行三轮基线：
+
+```bash
+python3 scripts/collect_env.py --cpu-only --out results/cpu_environment.json
+python3 scripts/cpu_probe.py --out results/cpu_baseline_1
+python3 scripts/cpu_probe.py --out results/cpu_baseline_2
+python3 scripts/cpu_probe.py --out results/cpu_baseline_3
+python3 scripts/summarize.py results/cpu_baseline_1/probe.csv
+python3 scripts/summarize.py results/cpu_baseline_2/probe.csv
+python3 scripts/summarize.py results/cpu_baseline_3/probe.csv
+```
+
+默认两个 64MiB 缓冲区，采样开始间隔至少 20ms，每轮 20 秒。
+--cpu N 可在 Linux 上将进程绑定到允许的 CPU，绑定发生在内存分配前。
+NUMA 内存归属仍由系统策略决定。先根据 cpu_environment.json 中的 lscpu、numactl 和
+pci_devices 选 CPU。--bytes 改变每个缓冲区大小，--period-ms 改变采样强度。
+
+重复使用缓冲区可能命中 CPU LLC。复制量除以耗时是有效载荷带宽，实际 DRAM 流量
+还受读写、缓存和 libc 实现影响。process_cpu_us 与墙钟耗时的差距可帮助识别抢占，
+也包含 Python 调用计时的开销。结果需要跨轮对照。
+
+第一阶段评估重复性和 CPU/NUMA 位置。若之后有协作者运行自控 GPU 传输，使用
+--label 标记约定的实验条件，保持 CPU 绑定、缓冲区和采样间隔一致，交错运行对照组。
+单独的 CPU 基线没有 GPU 活动真值，不能据此判断 GPU 传输或信息泄漏。
+把 cpu_environment.json、各轮 run.json、CSV 和汇总输出返回本地分析。
+
+## GPU 可访问时的依赖与编译
 
 需要 Linux、ROCm HIP 开发环境、Python 3.8+。Python 脚本仅用标准库。
 在仓库根目录运行：

@@ -2,6 +2,7 @@
 """Summarize a CSV, optionally restricting to a common UNIX timestamp interval."""
 import argparse
 import csv
+from pathlib import Path
 import statistics
 
 def main():
@@ -14,7 +15,10 @@ def main():
         rows = [row for row in csv.DictReader(source)
                 if args.start <= float(row["unix_start"]) <= args.end]
     if not rows:
-        p.error("No samples in selected interval")
+        log = Path(args.csv_file).with_suffix(".log")
+        if Path(args.csv_file).stat().st_size == 0:
+            p.error(f"CSV is empty; benchmark produced no samples. Inspect {log} and run.json")
+        p.error("No samples in selected interval; check timestamps and benchmark role log")
     values = sorted(float(row["elapsed_us"]) for row in rows)
     def percentile(q):
         position = (len(values) - 1) * q
