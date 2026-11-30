@@ -29,6 +29,12 @@ def main():
     print(f"samples={len(values)} median_us={statistics.median(values):.3f} "
           f"p95_us={percentile(.95):.3f} p99_us={percentile(.99):.3f} "
           f"effective_GB_s={total_bytes / sum(values) / 1000:.3f}")
+    if all(row.get("process_cpu_us") for row in rows):
+        cpu_times = [float(row["process_cpu_us"]) for row in rows]
+        ratios = [cpu / float(row["elapsed_us"]) for cpu, row in zip(cpu_times, rows)]
+        print(f"median_process_cpu_us={statistics.median(cpu_times):.3f} "
+              f"median_cpu_wall_ratio={statistics.median(ratios):.4f} "
+              f"fraction_cpu_wall_below_0.9={sum(r < .9 for r in ratios) / len(ratios):.4f}")
 
 if __name__ == "__main__":
     main()

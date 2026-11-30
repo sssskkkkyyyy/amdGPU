@@ -23,9 +23,22 @@ int main(int argc, char** argv) {
         std::string direction = "h2d", memory = "pinned";
         for (int i = 1; i < argc; ++i) {
             std::string arg = argv[i];
+            if (arg == "--list") {
+                int count = 0;
+                check(hipGetDeviceCount(&count));
+                for (int index = 0; index < count; ++index) {
+                    hipDeviceProp_t info{};
+                    char bdf[32]{};
+                    check(hipGetDeviceProperties(&info, index));
+                    check(hipDeviceGetPCIBusId(bdf, sizeof(bdf), index));
+                    std::cout << "device=" << index << " bdf=" << bdf
+                              << " name=" << info.name << '\n';
+                }
+                return 0;
+            }
             if (arg == "--help") {
                 std::cout << "--device N --bytes N --seconds N --direction h2d|d2h "
-                             "--memory pinned|pageable --start-at UNIX_SECONDS\n";
+                             "--memory pinned|pageable --start-at UNIX_SECONDS; --list\n";
                 return 0;
             }
             if (i + 1 == argc) throw std::runtime_error("Missing value for " + arg);
@@ -46,7 +59,9 @@ int main(int argc, char** argv) {
         check(hipSetDevice(device));
         hipDeviceProp_t properties{};
         check(hipGetDeviceProperties(&properties, device));
-        std::cerr << "device=" << device << " name=" << properties.name
+        char bdf[32]{};
+        check(hipDeviceGetPCIBusId(bdf, sizeof(bdf), device));
+        std::cerr << "device=" << device << " bdf=" << bdf << " name=" << properties.name
                   << " arch=" << properties.gcnArchName << " SDMA="
                   << (std::getenv("HSA_ENABLE_SDMA") ? std::getenv("HSA_ENABLE_SDMA") : "default")
                   << "\n";

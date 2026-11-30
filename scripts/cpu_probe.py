@@ -13,6 +13,25 @@ import subprocess
 import time
 
 
+def memory_placement(addresses, size):
+    """Record Linux VMAs overlapping buffers; a VMA can include other allocations."""
+    try:
+        numa = {line.split()[0]: line for line in
+                Path("/proc/self/numa_maps").read_text().splitlines()}
+        result = []
+        for line in Path("/proc/self/maps").read_text().splitlines():
+            bounds = line.split()[0].split("-")
+            lower, upper = [int(value, 16) for value in bounds]
+            buffers = [name for name, address in addresses.items()
+                       if lower < address + size and address < upper]
+            if buffers:
+                result.append({"buffers": buffers, "mapping": line,
+                               "numa": numa.get(bounds[0], "unavailable")})
+        return result
+    except OSError as error:
+        return {"error": str(error)}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", required=True, help="New results directory")
@@ -46,6 +65,17 @@ def main():
                 "measurement": "host wall time of ctypes.memmove between own reused buffers",
                 "bandwidth_definition": "payload bytes / copy wall time; not physical DRAM traffic",
                 "status": "initializing"}
+    if args.cpu is not None:
+        cache = Path(f"/sys/devices/system/cpu/cpu{args.cpu}/cache")
+        metadata["cpu_cache"] = []
+        for index in sorted(cache.glob("index*")):
+            entry = {}
+            for field in ["level", "type", "size", "shared_cpu_list"]:
+                try:
+                    entry[field] = (index / field).read_text().strip()
+                except OSError as error:
+                    entry[field] = {"error": str(error)}
+            metadata["cpu_cache"].append(entry)
     for key, command in [("git_commit", ["git", "rev-parse", "HEAD"]),
                          ("git_status", ["git", "status", "--porcelain"])]:
         try:
@@ -62,6 +92,7 @@ def main():
         copy = ctypes.memmove
         for _ in range(5):
             copy(dst, src, args.bytes)
+        metadata["placement_before"] = memory_placement({"source": src, "target": dst}, args.bytes)
         begin = time.perf_counter()
         deadline = begin + args.seconds
         samples = 0
@@ -85,6 +116,7 @@ def main():
                 remaining = min(start / 1e9 + args.period_ms / 1000, deadline) - time.perf_counter()
                 if remaining > 0:
                     time.sleep(remaining)
+        metadata["placement_after"] = memory_placement({"source": src, "target": dst}, args.bytes)
         if target.raw != source.raw:
             raise RuntimeError("Copy validation failed")
         metadata.update(status="complete", samples=samples, data_validated=True)

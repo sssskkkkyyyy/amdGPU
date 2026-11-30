@@ -31,6 +31,12 @@ pci_devices 选 CPU。--bytes 改变每个缓冲区大小，--period-ms 改变�
 单独的 CPU 基线没有 GPU 活动真值，不能据此判断 GPU 传输或信息泄漏。
 把 cpu_environment.json、各轮 run.json、CSV 和汇总输出返回本地分析。
 
+cpu_probe 的 run.json 记录绑定 CPU 的缓存归属，以及测量前后与缓冲区重叠的
+Linux VMA 的 numa_maps。N0= / N1= 表示该 VMA 在相应节点的页数。
+一个 VMA 可能同时包含两个缓冲区及其他分配，不能直接当作单个缓冲区的精确页数。
+汇总中的 cpu_wall_ratio 是复制区间内进程 CPU 时间与墙钟时间之比，用作调度等待线索。
+该比值也受计时开销影响，不能单独定位干扰来源。旧 CPU CSV 也可直接计算此统计量。
+
 ## GPU 可访问时的依赖与编译
 
 需要 Linux、ROCm HIP 开发环境、Python 3.8+。Python 脚本仅用标准库。
