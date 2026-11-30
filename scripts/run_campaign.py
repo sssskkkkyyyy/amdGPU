@@ -130,7 +130,8 @@ def main():
             report = subprocess.run([sys.executable, "scripts/summarize.py",
                                      str(run_dir / f"{role}.csv"), "--start", str(start),
                                      "--end", str(end)], capture_output=True, text=True, check=True)
-            record[role] = report.stdout.strip()
+            # Keep the peer device ID from the experiment plan.
+            record["peer_summary" if role == "peer" else role] = report.stdout.strip()
         atomic_json(marker, record)
         summary.append(record)
         atomic_json(out / "summary.json", summary)
