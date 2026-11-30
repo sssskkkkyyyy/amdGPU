@@ -2,6 +2,56 @@
 
 本地维护代码，通过 Git 同步到 Linux ROCm 服务器运行。当前提供 H2D/D2H 单卡基线与双进程共跑，支持不同 GPU 和同一 GPU。硬件访问和时间测量均在服务器进行。
 
+## 当前实验：随机开关验证（toggle_01）
+
+目标是验证 campaign_01 中同组跨 GPU 的约 0.5% H2D 延迟偏移能否在同一次运行内随传输/空闲切换，并在独立轮次中被检测。默认 36 组，约 131 分钟，另加环境采集、分析和压缩。服务器只需要 Python 标准库与 HIP，无需 sudo 或额外 Python 包。
+
+```bash
+git pull --ff-only
+mkdir -p build results
+/opt/rocm/bin/hipcc -O2 -std=c++17 src/transfer_bench.cpp -o build/transfer_bench
+# 仅在上面的编译成功后启动；输出目录必须是新目录。
+nohup python3 -u scripts/run_toggle_campaign.py --out results/toggle_01 \
+  > results/toggle_01.console.log 2>&1 < /dev/null &
+```
+
+查看进度：
+
+```bash
+tail -n 30 results/toggle_01.console.log
+```
+
+默认配置：GPU0 连续做 64 MiB pinned H2D；peer 分别为 GPU1（同组）、GPU2（跨组），以及 GPU1 上不做定时传输的 sham 进程。所有 peer 都先分配和预热，sham 只在测量期空闲，不应解释为完全没有 GPU1 上下文。
+
+每组 40 个 5 秒窗口，随机排列 20 个标签 1 和 20 个标签 0。真实干扰组按标签传输或休眠，sham 保留伪标签但始终休眠。窗口按 peer 的 monotonic 时钟调度，记录实际墙钟起止和复制次数。probe 连续计时，每个窗口首尾各丢弃 0.5 秒，并剔除跨越分析窗口边界的复制。
+
+两种 `HSA_ENABLE_SDMA` 设置，每种三个条件、六轮重复；每轮的条件顺序随机打乱。第 1–3 轮训练，第 4–6 轮测试。每种 SDMA 的阈值只从同组训练轮次选择，预先指定“延迟更高预测传输”，原样用于同组、跨组和 sham 的测试轮次。报告逐轮效应、检测率、误报率和平衡准确率，不随机拆连续样本。
+
+这是已知窗口边界的机制验证，不是未知起始时间的完整攻击，也不代表已经确认共享 PCIe 链路为原因。连续窗口不能代替独立轮次作为统计重复。
+
+启动时通过 HIP BDF 和 sysfs 检查同/跨 PCI 根分组，从 GPU0 本地且当前允许的 CPU 中自动选择两个不同物理核。CPU 绑定发生在 HIP 初始化和缓冲区分配前；可用 `--probe-cpu N --peer-cpu M` 显式指定。**绑定 CPU 不等于强制绑定内存**，程序记录缓冲区地址及前后 `/proc/self/maps`、`numa_maps`、`status` 供核对。VMA 页分布不一定只属于该缓冲区。
+
+每 2 秒记录可读取的 GPU sysfs 频率状态、温度和功耗；缺失字段留空或记录读取错误，不因此要求管理员权限。频率状态是粗粒度线索，不能据此证明复制使用了哪种引擎；本批不运行 profiler。
+
+若角色退出失败、有效采样不足或窗口时序偏差超过 250 ms，批次停止并保留日志。修复原因后，保持相同代码、二进制、设备可见性和配置恢复：
+
+```bash
+nohup python3 -u scripts/run_toggle_campaign.py --out results/toggle_01 --resume \
+  >> results/toggle_01.console.log 2>&1 < /dev/null &
+```
+
+不要同时启动两份同目录任务，也不要在任务还运行时启动 resume。独占文件锁会阻止同目录并行。成功组跳过，失败或中断组使用新 attempt 目录保留旧数据。可先用 `--plan-only` 查看计划；缩短本地调度检查可用 `--repeats 4 --slots 4 --slot-seconds 2 --guard-seconds .25`，该短配置不能代替正式实验。
+
+每组成功后更新 `analysis.json`/`analysis.txt`，训练组齐备后才给出阈值。最终自动生成 `results/toggle_01.tar.gz`，包含计划、环境、原始 CSV、实际 timeline、放置信息、监测数据和汇总。把该压缩包和 `analysis.txt` 发回本地；控制台日志在目录外，不包含在自动压缩包中，失败时请另外返回它。
+
+无需重跑数据即可重新分析：
+
+```bash
+python3 scripts/analyze_toggle.py results/toggle_01
+```
+
+CPU 模拟测试：`python3 -m unittest discover -s tests -v`。可选 C++ HIP stub 测试只验证控制流，不验证 ROCm 或设备行为。
+
 ## 当前无 GPU 访问权限时运行
 
 当前路线使用 Python 标准库，在用户自己的主机内存缓冲区上测量复制耗时。
@@ -39,7 +89,7 @@ Linux VMA 的 numa_maps。N0= / N1= 表示该 VMA 在相应节点的页数。
 
 ## GPU 可访问时的依赖与编译
 
-需要 Linux、ROCm HIP 开发环境、Python 3.8+。Python 脚本仅用标准库。
+需要 Linux、ROCm HIP 开发环境、Python 3.8+。服务器运行与 toggle 分析脚本仅用标准库；本地旧归档分析脚本 analyze_archive.py 需要 NumPy，绘图额外需要 matplotlib。
 在仓库根目录运行：
 
 ```bash
