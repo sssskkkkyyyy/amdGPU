@@ -57,6 +57,42 @@ cmake --build build
 
 ## 首轮运行
 
+## 批量长实验
+
+在根目录运行 scripts/run_campaign.py，可执行 80 项顺序实验，默认约 95 分钟，
+另加环境采集、冷却和压缩时间。覆盖 2 轮重复、SDMA=1/0、H2D/D2H、4/64MiB，
+以及基线、同卡、同组跨卡、跨组跨卡、同组反向传输。
+组内顺序使用固定种子打乱，基线按相同方向、大小、SDMA 和轮次进行匹配。
+当前默认映射依据服务器 fpga05 的 HIP --list，0/1 同组，0/2 跨组。
+更换机器或设备可见性后需重新核对，使用 --device / --same-group / --cross-group 指定。
+
+```bash
+mkdir -p build results
+/opt/rocm/bin/hipcc -O2 -std=c++17 src/transfer_bench.cpp -o build/transfer_bench
+python3 scripts/run_campaign.py --out results/campaign_01 --plan-only
+nohup python3 -u scripts/run_campaign.py --out results/campaign_01 > results/campaign_01.log 2>&1 &
+echo $!
+tail -f results/campaign_01.log
+```
+
+tail 的 Ctrl+C 只退出查看日志。运行结束会打印 Complete，并输出 summary.json、summary.txt
+和包含原始 CSV 的 results/campaign_01.tar.gz。汇总去除共同时间区间首尾各一秒，
+双进程必须有至少半段实验时长的重叠区间。peer 的统计量也保留在汇总中。
+原始 CSV 数量较多，预留数 GB 磁盘空间。压缩包位于实验目录旁，避免把自己打包。
+
+中断后用相同参数和 --resume 续跑，成功项跳过，失败项保留并重试到新 attempt 目录：
+
+```bash
+nohup python3 -u scripts/run_campaign.py --out results/campaign_01 --resume > results/campaign_01_resume.log 2>&1 &
+```
+
+同一个实验目录只能由一个 campaign 进程使用。确认旧进程退出后再续跑。
+续跑校验二进制和执行脚本的哈希及参数；更新这些文件需新建实验目录。
+失败时 campaign 停止，检查该项 attempt 日志。默认继承 CPU/内存策略，本批尚不独立操控 NUMA。
+环境变量设置不证明实际 SDMA/blit 路径，此处用于刻画传输模式差异。
+
+## 单项运行
+
 只在已获分配的 GPU 上运行，先确认设备索引。可见设备环境变量会重映射 HIP 索引。
 以下例子使用 HIP 索引 0 和 1：
 
