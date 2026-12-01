@@ -27,6 +27,7 @@ int main(int argc, char** argv) {
         int device = 0, cpu = -1;
         size_t bytes = 16 * 1024 * 1024;
         double seconds = 20, start_at = 0;
+        size_t footprint = 0;
         std::string direction = "h2d", memory = "pinned";
         std::string schedule_path, timeline_path, placement_path;
         for (int i = 1; i < argc; ++i) {
@@ -47,7 +48,7 @@ int main(int argc, char** argv) {
             if (arg == "--help") {
                 std::cout << "--device N --bytes N --seconds N --direction h2d|d2h "
                              "--memory pinned|pageable --start-at UNIX_SECONDS --cpu N "
-                             "--schedule CSV --timeline CSV --placement FILE; --list\n";
+                             "--schedule CSV --timeline CSV --placement FILE --footprint N; --list\n";
                 return 0;
             }
             if (i + 1 == argc) throw std::runtime_error("Missing value for " + arg);
@@ -62,6 +63,7 @@ int main(int argc, char** argv) {
             else if (arg == "--schedule") schedule_path = value;
             else if (arg == "--timeline") timeline_path = value;
             else if (arg == "--placement") placement_path = value;
+            else if (arg == "--footprint") footprint = std::stoull(value);
             else throw std::runtime_error("Unknown option " + arg);
         }
         if (!bytes || bytes > (size_t(1) << 30) || !(seconds > 0 && seconds <= 3600)
@@ -70,6 +72,8 @@ int main(int argc, char** argv) {
         if ((direction != "h2d" && direction != "d2h") ||
             (memory != "pinned" && memory != "pageable"))
             throw std::runtime_error("Invalid direction or memory type");
+        if (footprint && (footprint > bytes || footprint % 4096 != 0 || bytes % footprint != 0))
+            throw std::runtime_error("footprint must divide bytes and be a multiple of 4096");
         if (cpu >= 0) {
 #ifdef __linux__
             if (cpu >= CPU_SETSIZE) throw std::runtime_error("CPU exceeds CPU_SETSIZE");
@@ -128,16 +132,24 @@ int main(int argc, char** argv) {
             host = std::malloc(bytes);
             if (!host) throw std::runtime_error("Host allocation failed");
         }
-        std::memset(host, 0x5a, bytes);
+        std::memset(host, 0, bytes);
+        const size_t active_bytes = footprint ? footprint : bytes;
+        std::memset(host, 0x5a, active_bytes);
         check(hipMalloc(&gpu, bytes));
-        check(hipMemcpy(gpu, host, bytes, hipMemcpyHostToDevice));
+        if (direction == "h2d") check(hipMemcpy(gpu, host, bytes, hipMemcpyHostToDevice));
+        else {
+            check(hipMemset(gpu, 0, bytes));
+            check(hipMemset(gpu, 0x5a, active_bytes));
+        }
         hipStream_t stream;
         check(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+        const size_t repetitions = bytes / active_bytes;
         auto copy = [&]() {
-            check(hipMemcpyAsync(direction == "h2d" ? gpu : host,
-                                 direction == "h2d" ? host : gpu, bytes,
-                                 direction == "h2d" ? hipMemcpyHostToDevice : hipMemcpyDeviceToHost,
-                                 stream));
+            for (size_t i = 0; i < repetitions; ++i)
+                check(hipMemcpyAsync(direction == "h2d" ? gpu : host,
+                                     direction == "h2d" ? host : gpu, active_bytes,
+                                     direction == "h2d" ? hipMemcpyHostToDevice : hipMemcpyDeviceToHost,
+                                     stream));
             check(hipStreamSynchronize(stream));
         };
         for (int i = 0; i < 10; ++i) copy();
@@ -158,7 +170,7 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!slots.empty() && wall_seconds() - start_at > .25)
             throw std::runtime_error("Scheduled peer missed shared start deadline");
-        std::cout << "sample,unix_start,device,direction,memory,bytes,elapsed_us,gb_s\n";
+        std::cout << "sample,unix_start,device,direction,memory,bytes,footprint,elapsed_us,gb_s\n";
         const auto begin = std::chrono::steady_clock::now();
         size_t sample = 0;
         auto measured_copy = [&]() {
@@ -169,7 +181,8 @@ int main(int argc, char** argv) {
             double us = std::chrono::duration<double, std::micro>(b - a).count();
             std::cout << sample++ << ',' << std::fixed << std::setprecision(6)
                       << timestamp << ',' << device << ',' << direction << ',' << memory
-                      << ',' << bytes << ',' << us << ',' << bytes / us / 1000.0 << '\n';
+                      << ',' << bytes << ',' << active_bytes << ',' << us << ','
+                      << bytes / us / 1000.0 << '\n';
         };
         auto deadline = [&](double offset) {
             return begin + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
@@ -199,7 +212,8 @@ int main(int argc, char** argv) {
         if (direction == "h2d") check(hipMemcpy(host, gpu, bytes, hipMemcpyDeviceToHost));
         auto data = static_cast<unsigned char*>(host);
         for (size_t i = 0; i < bytes; ++i)
-            if (data[i] != 0x5a) throw std::runtime_error("Data validation failed");
+            if (data[i] != ((footprint && i >= active_bytes) ? 0 : 0x5a))
+                throw std::runtime_error("Data validation failed");
         check(hipStreamDestroy(stream));
         check(hipFree(gpu));
         if (memory == "pinned") check(hipHostFree(host));

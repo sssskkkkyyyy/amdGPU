@@ -2,6 +2,43 @@
 
 本地维护代码，通过 Git 同步到 Linux ROCm 服务器运行。当前提供 H2D/D2H 单卡基线与双进程共跑，支持不同 GPU 和同一 GPU。硬件访问和时间测量均在服务器进行。
 
+## 机制区分实验（mechanism_01）
+
+此批次检验 MI210 上的跨 GPU 信号是否依赖传输方向、被访问的主机缓冲区足迹，以及 PCIe 分组。每个样本总 DMA 量固定为 64 MiB。4 MiB 足迹条件把同一个 pinned host 区域重复搬运 16 次；64 MiB 足迹条件搬运整个区域一次。两者覆盖的主机页数不同，总载荷相同。GPU0 的 probe 一直搬运 64 MiB，只改变自身 H2D/D2H 方向；peer 在 GPU1 同组或 GPU2 跨组，按随机窗口开关，分别做 H2D/D2H。另有同 GPU1 的 sham（peer 已初始化和预热，但在测量窗口内不发拷贝）。双方 SDMA 固定为 1，CPU 各绑定到一个本地不同物理核，记录内存放置和可用遥测。4 MiB 条件由 16 次异步复制组成，会有更多 DMA 描述符和复制调用；因此需同时查看耗时、有效带宽与拓扑对照，不能只把延迟差归因于 IOMMU 足迹。
+
+默认 72 组：16 个活跃因子组合加 2 个 sham 条件，每条件 4 个独立重复；前两轮训练，后两轮测试。每组 20 个随机排列的 3 秒窗口，持续 1 分钟。预计约 94 分钟，另加环境采集、日志和打包。测试阈值只由相应因子组合的同组前两轮确定，再应用到同组和跨组测试轮次；sham 全部作为空闲。每轮指标都列出，独立重复单位是 run，不是窗口。
+
+从服务器仓库根目录运行：
+
+```bash
+git pull --ff-only
+mkdir -p build results
+/opt/rocm/bin/hipcc -O2 -std=c++17 src/transfer_bench.cpp -o build/transfer_bench
+python3 scripts/run_mechanism_campaign.py --out results/mechanism_01 --plan-only
+```
+
+计划确认显示 72 runs 后再启动：
+
+```bash
+nohup python3 -u scripts/run_mechanism_campaign.py --out results/mechanism_01 \
+  > results/mechanism_01.console.log 2>&1 < /dev/null &
+```
+
+查看进度：
+
+```bash
+tail -n 30 results/mechanism_01.console.log
+```
+
+若中断，保留原目录和日志，用相同代码及配置续跑：
+
+```bash
+nohup python3 -u scripts/run_mechanism_campaign.py --out results/mechanism_01 --resume \
+  >> results/mechanism_01.console.log 2>&1 < /dev/null &
+```
+
+完成后将 `results/mechanism_01/analysis.txt` 与 `results/mechanism_01.tar.gz` 发回。失败时把控制台日志末尾和失败 attempt 的日志发回。此实验依然只使用合成传输，且没有强制绑定 NUMA 内存；其结果用于机制筛选，不等同于真实应用侧信道攻击。
+
 ## 当前实验：随机开关验证（toggle_01）
 
 目标是验证 campaign_01 中同组跨 GPU 的约 0.5% H2D 延迟偏移能否在同一次运行内随传输/空闲切换，并在独立轮次中被检测。默认 36 组，约 131 分钟，另加环境采集、分析和压缩。服务器只需要 Python 标准库与 HIP，无需 sudo 或额外 Python 包。
