@@ -39,6 +39,43 @@ nohup python3 -u scripts/run_mechanism_campaign.py --out results/mechanism_01 --
 
 完成后将 `results/mechanism_01/analysis.txt` 与 `results/mechanism_01.tar.gz` 发回。失败时把控制台日志末尾和失败 attempt 的日志发回。此实验依然只使用合成传输，且没有强制绑定 NUMA 内存；其结果用于机制筛选，不等同于真实应用侧信道攻击。
 
+## 足迹效应确认（footprint_replication_01）
+
+用于独立确认 mechanism_01 中最强的 GPU0 H2D probe / peer H2D 信号。固定 GPU0 的 64 MiB H2D 探测，peer 按随机开关做 H2D，比较同组 4 MiB 足迹、同组 64 MiB 足迹、跨组 64 MiB 足迹和同组 sham。4 MiB 条件将同一地址范围复制 16 次；每个样本总 DMA 仍为 64 MiB。每条件默认 8 个独立 run，每 run 16 个 3 秒窗口，预计约 35 分钟。
+
+主要指标是**每个 run 内** active 与 idle 窗口 probe 中位数之差。报告 8 个独立 run 的配对差、中位数、按 run 重采样的 95% bootstrap 区间、正差比例及窗口 AUC。sham 使用随机伪标签得到负对照差。窗口只构成 run 内测量，不作为独立统计重复。这个主分析不拟合跨 run 的绝对延迟阈值。
+
+```bash
+git pull --ff-only
+mkdir -p build results
+/opt/rocm/bin/hipcc -O2 -std=c++17 src/transfer_bench.cpp -o build/transfer_bench
+python3 scripts/run_footprint_replication.py --out results/footprint_replication_01 --plan-only
+```
+
+确认计划是 32 runs 后启动：
+
+```bash
+nohup python3 -u scripts/run_footprint_replication.py \
+  --out results/footprint_replication_01 \
+  > results/footprint_replication_01.console.log 2>&1 < /dev/null &
+```
+
+查看进度：
+
+```bash
+tail -n 30 results/footprint_replication_01.console.log
+```
+
+中断后保留目录，用原代码和配置续跑：
+
+```bash
+nohup python3 -u scripts/run_footprint_replication.py \
+  --out results/footprint_replication_01 --resume \
+  >> results/footprint_replication_01.console.log 2>&1 < /dev/null &
+```
+
+结束后返回 `results/footprint_replication_01/analysis.txt` 和 `results/footprint_replication_01.tar.gz`。结果仍是合成流量下的机制复现，NUMA 内存页位置会被记录但不强制绑定。
+
 ## 当前实验：随机开关验证（toggle_01）
 
 目标是验证 campaign_01 中同组跨 GPU 的约 0.5% H2D 延迟偏移能否在同一次运行内随传输/空闲切换，并在独立轮次中被检测。默认 36 组，约 131 分钟，另加环境采集、分析和压缩。服务器只需要 Python 标准库与 HIP，无需 sudo 或额外 Python 包。
