@@ -74,6 +74,8 @@ nohup python3 -u scripts/run_footprint_replication.py \
   >> results/footprint_replication_01.console.log 2>&1 < /dev/null &
 ```
 
+若旧版 `footprint_replication_01` 已因汇总 KeyError 停止，修复版本的代码指纹会与旧计划不同。请保留旧目录用于审计，用新目录 `results/footprint_replication_02` 从头运行；最多只重复已完成的首个短 run。
+
 结束后返回 `results/footprint_replication_01/analysis.txt` 和 `results/footprint_replication_01.tar.gz`。结果仍是合成流量下的机制复现，NUMA 内存页位置会被记录但不强制绑定。
 
 ## 当前实验：随机开关验证（toggle_01）

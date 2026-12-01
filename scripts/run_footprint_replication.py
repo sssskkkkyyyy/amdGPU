@@ -64,6 +64,7 @@ def summarize(root, trials):
         if not marker.exists():
             continue
         record = json.loads(marker.read_text(encoding="utf-8"))
+        run_metadata = json.loads((root / trial["id"] / record["attempt"] / "run.json").read_text(encoding="utf-8"))
         windows_by_state = {}
         for row in record["windows"]:
             state = int(row["label"] if trial["case"] == "sham" else row["active"])
@@ -71,20 +72,15 @@ def summarize(root, trials):
         if not windows_by_state.get(0) or not windows_by_state.get(1):
             raise ValueError(f"Run has no paired on/off windows: {trial['id']}")
         active, idle = windows_by_state[1], windows_by_state[0]
-        probe = root / trial["id"] / record["attempt"] / "probe.csv"
         peer = root / trial["id"] / record["attempt"] / "peer.csv"
-        with probe.open(newline="", encoding="utf-8") as stream:
-            probe_rows = list(csv.DictReader(stream))
         with peer.open(newline="", encoding="utf-8") as stream:
             peer_rows = list(csv.DictReader(stream))
-        start = float(record["start_at"])
         active_peer_samples = [float(r["gb_s"]) for r in peer_rows
                                if any(int(slot["active"]) == 1 and
                                       float(slot["unix_start"]) <= float(r["unix_start"]) < float(slot["unix_end"])
-                                      for slot in record["timeline"])]
+                                      for slot in run_metadata["timeline"])]
         records.append(dict(id=trial["id"], condition=trial["name"], repeat=trial["repeat"],
-                            probe_cpu=record["probe_cpu"], peer_cpu=record["peer_cpu"],
-                            probe_median_all_us=percentile([float(r["elapsed_us"]) for r in probe_rows], .5),
+                            probe_cpu=run_metadata["probe_cpu"], peer_cpu=run_metadata["peer_cpu"],
                             active_median_us=percentile(active, .5), idle_median_us=percentile(idle, .5),
                             paired_delta_us=percentile(active, .5) - percentile(idle, .5),
                             paired_shift_percent=100*(percentile(active, .5)/percentile(idle, .5)-1),
