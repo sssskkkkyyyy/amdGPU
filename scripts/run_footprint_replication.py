@@ -79,12 +79,15 @@ def summarize(root, trials):
                                if any(int(slot["active"]) == 1 and
                                       float(slot["unix_start"]) <= float(r["unix_start"]) < float(slot["unix_end"])
                                       for slot in run_metadata["timeline"])]
+        auc_high = paired_auc(active, idle)
+        auc_low = paired_auc(idle, active)
         records.append(dict(id=trial["id"], condition=trial["name"], repeat=trial["repeat"],
                             probe_cpu=run_metadata["probe_cpu"], peer_cpu=run_metadata["peer_cpu"],
                             active_median_us=percentile(active, .5), idle_median_us=percentile(idle, .5),
                             paired_delta_us=percentile(active, .5) - percentile(idle, .5),
                             paired_shift_percent=100*(percentile(active, .5)/percentile(idle, .5)-1),
-                            window_auc=paired_auc(active, idle), active_windows=len(active), idle_windows=len(idle),
+                            window_auc=auc_high, window_auc_active_lower=auc_low,
+                            active_windows=len(active), idle_windows=len(idle),
                             peer_active_median_GB_s=percentile(active_peer_samples, .5) if active_peer_samples else None))
     aggregate = []
     for condition in dict.fromkeys(trial["name"] for trial in trials):
@@ -97,6 +100,7 @@ def summarize(root, trials):
                               bootstrap_95pct_ci_us=bootstrap_median_ci(deltas, 20261202+len(condition)) if len(selected)>=4 else None,
                               positive_run_fraction=sum(x>0 for x in deltas)/len(deltas),
                               median_window_auc=percentile([r["window_auc"] for r in selected], .5),
+                              median_window_auc_active_lower=percentile([r["window_auc_active_lower"] for r in selected], .5),
                               median_paired_shift_percent=percentile([r["paired_shift_percent"] for r in selected], .5),
                               median_peer_active_GB_s=percentile([r["peer_active_median_GB_s"] for r in selected if r["peer_active_median_GB_s"] is not None], .5) if condition!="sham" else None,
                               per_run=selected))
@@ -106,9 +110,9 @@ def summarize(root, trials):
     atomic_json(root/"analysis.json", result)
     lines=[result["estimand"],f"Completed {len(records)}/{len(trials)} runs."]
     for item in aggregate:
-        lines.append(f"{item['condition']}: n={item['runs']} median_delta_us={item['median_delta_us']:.3f} CI95={item['bootstrap_95pct_ci_us']} positive_runs={item['positive_run_fraction']:.3f} median_AUC={item['median_window_auc']:.3f} shift={item['median_paired_shift_percent']:+.4f}% peer_GB_s={item['median_peer_active_GB_s']}")
+        lines.append(f"{item['condition']}: n={item['runs']} median_delta_us={item['median_delta_us']:.3f} CI95={item['bootstrap_95pct_ci_us']} positive_runs={item['positive_run_fraction']:.3f} median_AUC_high={item['median_window_auc']:.3f} median_AUC_low={item['median_window_auc_active_lower']:.3f} shift={item['median_paired_shift_percent']:+.4f}% peer_GB_s={item['median_peer_active_GB_s']}")
         for row in item["per_run"]:
-            lines.append(f"  r{row['repeat']}: delta={row['paired_delta_us']:+.3f}us shift={row['paired_shift_percent']:+.4f}% AUC={row['window_auc']:.3f} peer_GB_s={row['peer_active_median_GB_s']}")
+            lines.append(f"  r{row['repeat']}: delta={row['paired_delta_us']:+.3f}us shift={row['paired_shift_percent']:+.4f}% AUC_high={row['window_auc']:.3f} AUC_low={row['window_auc_active_lower']:.3f} peer_GB_s={row['peer_active_median_GB_s']}")
     (root/"analysis.txt").write_text("\n".join(lines)+"\n",encoding="utf-8")
     return "\n".join(lines)
 

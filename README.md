@@ -50,7 +50,7 @@ nohup python3 -u scripts/run_mechanism_campaign.py --out results/mechanism_01 --
 
 这样控制每样本 DMA 调用数、每次调用大小与同步次数。两种地址模式的实际吞吐仍需以结果中的 peer 带宽核对。每条件默认 8 个独立 run，每 run 16 个 3 秒窗口，预计约 35 分钟。
 
-主要指标是**每个 run 内** active 与 idle 窗口 probe 中位数之差。报告 8 个独立 run 的配对差、中位数、按 run 重采样的 95% bootstrap 区间、正差比例及窗口 AUC。sham 使用随机伪标签得到负对照差。窗口只构成 run 内测量，不作为独立统计重复。这个主分析不拟合跨 run 的绝对延迟阈值。
+主要指标是**每个 run 内** active 与 idle 窗口 probe 中位数之差。报告 8 个独立 run 的配对差、中位数、按 run 重采样的 95% bootstrap 区间、正差比例及两个方向的窗口 AUC（高延迟或低延迟预测活动）。sham 使用随机伪标签得到负对照差。窗口只构成 run 内测量，不作为独立统计重复。这个主分析不拟合跨 run 的绝对延迟阈值。
 
 ```bash
 git pull --ff-only

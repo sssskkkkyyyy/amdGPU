@@ -7,11 +7,11 @@ The returned `footprint_replication_03.tar.gz` contains 32 completed runs. All 3
 ## Result
 
 - `same_fp4_reuse`: median run delta +0.127 us, bootstrap CI crosses zero, 4/8 positive runs, median window AUC 0.516. This is indistinguishable from a weak or absent positive signal in this campaign.
-- `same_fp64_spread`: median run delta -0.106 us, with all eight raw deltas negative and median AUC 0.148. The direction is opposite to the earlier positive signal, and its magnitude is only about -0.0045% of probe latency.
-- `cross_fp64_spread`: median -0.162 us, median AUC 0.008. The same small negative direction on the cross-group GPU does not support a same-group-specific positive channel under this transfer pattern.
+- `same_fp64_spread`: median run delta -0.106 us, with all eight raw deltas negative. The high-latency-is-active AUC is 0.148, equivalent to 0.852 when lower latency predicts active. The shift is opposite to the earlier positive signal and only about -0.0045% of probe latency.
+- `cross_fp64_spread`: median -0.162 us, high-latency AUC 0.008 (lower-latency AUC 0.992). This also raises a possible reverse-direction signal, but it is not specific to the same-group topology.
 - `sham`: median +0.213 us and median AUC 0.512. Its CI crosses zero, as expected for randomized pseudo-labels; the positive median also shows that sub-microsecond run differences occur without peer copies.
 
-As an exploratory diagnostic, fitting a within-run linear slot-index term changed the same-group spread median from -0.106 us to -0.058 us and left only 3/8 adjusted run coefficients negative. This is not the preregistered primary estimate; it warns that the tiny negative result is sensitive to within-run time structure. The negative values should not be described as an inverse timing channel.
+As an exploratory diagnostic, fitting a within-run linear slot-index term changed the same-group spread median from -0.106 us to -0.058 us and left only 3/8 adjusted run coefficients negative. The median AUC after subtracting a linear slot trend moved from 0.148 to 0.305 for same-group spread and from 0.008 to 0.289 for cross-group spread. These diagnostics weaken the raw result but do not settle it; they are not the preregistered primary analysis. Treat lower-latency classification as a candidate reverse-direction signal that needs confirmation, not as a demonstrated channel.
 
 ## Interpretation
 
