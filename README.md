@@ -156,6 +156,29 @@ tail -n 30 results/dma_size_sweep_01.console.log
 
 中断后用相同代码和参数加 `--resume` 续跑。完成后返回 `results/dma_size_sweep_01.tar.gz` 与控制台日志末尾。
 
+## 拷贝粒度盲测解码（granularity_channel_01）
+
+dma_size_sweep_01 在同组 GPU 上观察到：单次操作从 8 MiB 起产生可重复的 probe 延迟增加，16 MiB 及以上的独立运行阈值可跨轮泛化。下一阶段直接测消息解码：每个 0.5 秒符号都传输 64 MiB 并覆盖同一 64 MiB 主机范围；bit 0 编码为 16×4 MiB，bit 1 编码为 4×16 MiB，两者都以 26.4 GB/s 为 pacing 目标。这样符号不改变总字节或主机足迹。
+
+同组 GPU1 的奇数轮用于训练单一延迟阈值，偶数轮作为同组盲测；GPU2 跨组和 GPU1 sham 使用同样的随机伪消息作为控制。分类器只读取 probe CSV 和公开的符号时序，不读测试标签、peer CSV 或调度文件。程序先保存所有测试预测，再读取真值计算 bit accuracy / BER。当前已知符号边界和 0.5 秒节奏；这是盲标签解码，尚不是盲边界检测。默认 16 轮、3 个条件，共 48 runs，每轮32个符号，预计约 27 分钟。
+
+```bash
+git pull --ff-only
+mkdir -p build results
+/opt/rocm/bin/hipcc -O2 -std=c++17 src/transfer_bench.cpp -o build/transfer_bench
+python3 scripts/run_granularity_channel.py --out results/granularity_channel_01 --plan-only
+```
+
+核对计划显示 48 runs 后启动：
+
+```bash
+nohup python3 -u scripts/run_granularity_channel.py \
+  --out results/granularity_channel_01 \
+  > results/granularity_channel_01.console.log 2>&1 < /dev/null &
+```
+
+查看进度用 `tail -n 30 results/granularity_channel_01.console.log`；中断后加 `--resume` 续跑。完成后返回 `results/granularity_channel_01.tar.gz` 和控制台日志末尾。`ground_truth/` 中的文件用于离线评分，预测阶段不会读取测试标签。
+
 ## 当前实验：随机开关验证（toggle_01）
 
 目标是验证 campaign_01 中同组跨 GPU 的约 0.5% H2D 延迟偏移能否在同一次运行内随传输/空闲切换，并在独立轮次中被检测。默认 36 组，约 131 分钟，另加环境采集、分析和压缩。服务器只需要 Python 标准库与 HIP，无需 sudo 或额外 Python 包。

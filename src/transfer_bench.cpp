@@ -1,4 +1,5 @@
 #include <hip/hip_runtime.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -48,7 +49,8 @@ int main(int argc, char** argv) {
             if (arg == "--help") {
                 std::cout << "--device N --bytes N --seconds N --direction h2d|d2h "
                              "--memory pinned|pageable --start-at UNIX_SECONDS --cpu N "
-                             "--schedule CSV --timeline CSV --placement FILE --footprint N "
+                             "--schedule CSV(begin,end,label,active[,copy_bytes]) --timeline CSV "
+                             "--placement FILE --footprint N "
                              "--footprint-layout reuse|spread --copy-bytes N "
                              "--target-gb-s GB_S; --list\n";
                 return 0;
@@ -99,7 +101,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("--cpu requires Linux");
 #endif
         }
-        struct Slot { double begin, end; int label, active; };
+        struct Slot { double begin, end; int label, active; size_t copy_bytes; };
         std::vector<Slot> slots;
         std::ofstream timeline;
         if (!schedule_path.empty()) {
@@ -108,18 +110,27 @@ int main(int argc, char** argv) {
             if (!schedule) throw std::runtime_error("Unable to open schedule");
             std::string line;
             std::getline(schedule, line);
-            if (line != "begin,end,label,active") throw std::runtime_error("Invalid schedule header");
+            const bool variable_copy_schedule = line == "begin,end,label,active,copy_bytes";
+            if (!variable_copy_schedule && line != "begin,end,label,active")
+                throw std::runtime_error("Invalid schedule header");
             double previous = 0;
             while (std::getline(schedule, line)) {
                 for (char& c : line) if (c == ',') c = ' ';
                 std::istringstream input(line);
-                Slot slot;
+                Slot slot{};
                 std::string extra;
                 if (!(input >> slot.begin >> slot.end >> slot.label >> slot.active)
-                    || (input >> extra) || !std::isfinite(slot.begin) || !std::isfinite(slot.end)
+                    || (variable_copy_schedule && !(input >> slot.copy_bytes)))
+                    throw std::runtime_error("Invalid or non-contiguous schedule");
+                if (!variable_copy_schedule) slot.copy_bytes = copy_bytes;
+                if ((input >> extra) || !std::isfinite(slot.begin) || !std::isfinite(slot.end)
                     || std::abs(slot.begin - previous) > 1e-6 || slot.end <= slot.begin
                     || (slot.label != 0 && slot.label != 1) || (slot.active != 0 && slot.active != 1))
                     throw std::runtime_error("Invalid or non-contiguous schedule");
+                if (!slot.copy_bytes || slot.copy_bytes > bytes || bytes % slot.copy_bytes != 0
+                    || slot.copy_bytes % 4096 != 0
+                    || (footprint && (slot.copy_bytes > footprint || footprint % slot.copy_bytes != 0)))
+                    throw std::runtime_error("Scheduled copy-bytes must divide bytes and fit the footprint");
                 slots.push_back(slot);
                 previous = slot.end;
             }
@@ -156,18 +167,23 @@ int main(int argc, char** argv) {
         }
         hipStream_t stream;
         check(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
-        const size_t repetitions = bytes / copy_bytes;
-        auto copy = [&]() {
+        auto copy = [&](size_t batch_copy_bytes) {
+            const size_t repetitions = bytes / batch_copy_bytes;
             for (size_t i = 0; i < repetitions; ++i)
                 check(hipMemcpyAsync((direction == "h2d" ? static_cast<unsigned char*>(gpu) : static_cast<unsigned char*>(host)) +
-                                         (footprint_layout == "spread" ? i * copy_bytes : 0),
+                                         (footprint_layout == "spread" ? i * batch_copy_bytes : 0),
                                      (direction == "h2d" ? static_cast<unsigned char*>(host) : static_cast<unsigned char*>(gpu)) +
-                                         (footprint_layout == "spread" ? i * copy_bytes : 0), copy_bytes,
+                                         (footprint_layout == "spread" ? i * batch_copy_bytes : 0), batch_copy_bytes,
                                      direction == "h2d" ? hipMemcpyHostToDevice : hipMemcpyDeviceToHost,
                                      stream));
             check(hipStreamSynchronize(stream));
         };
-        for (int i = 0; i < 10; ++i) copy();
+        std::vector<size_t> warm_copy_sizes{copy_bytes};
+        for (const auto& slot : slots)
+            if (std::find(warm_copy_sizes.begin(), warm_copy_sizes.end(), slot.copy_bytes) == warm_copy_sizes.end())
+                warm_copy_sizes.push_back(slot.copy_bytes);
+        for (size_t warm_size : warm_copy_sizes)
+            for (int i = 0; i < 10; ++i) copy(warm_size);
         auto placement = [&](const char* phase) {
             if (placement_path.empty()) return;
             std::ofstream output(placement_path, std::ios::app);
@@ -188,10 +204,10 @@ int main(int argc, char** argv) {
         std::cout << "sample,unix_start,device,direction,memory,bytes,copy_bytes,footprint,footprint_layout,elapsed_us,gb_s,period_us,paced_gb_s\n";
         const auto begin = std::chrono::steady_clock::now();
         size_t sample = 0;
-        auto measured_copy = [&]() {
+        auto measured_copy = [&](size_t batch_copy_bytes) {
             double timestamp = wall_seconds();
             auto a = std::chrono::steady_clock::now();
-            copy();
+            copy(batch_copy_bytes);
             auto b = std::chrono::steady_clock::now();
             double us = std::chrono::duration<double, std::micro>(b - a).count();
             double target_period_us = target_gb_s > 0
@@ -210,7 +226,7 @@ int main(int argc, char** argv) {
                 std::chrono::steady_clock::now() - a).count();
             std::cout << sample++ << ',' << std::fixed << std::setprecision(6)
                       << timestamp << ',' << device << ',' << direction << ',' << memory
-                      << ',' << bytes << ',' << copy_bytes << ',' << active_bytes << ',' << footprint_layout << ',' << us << ','
+                      << ',' << bytes << ',' << batch_copy_bytes << ',' << active_bytes << ',' << footprint_layout << ',' << us << ','
                       << bytes / us / 1000.0 << ',' << period_us << ',' << bytes / period_us / 1000.0 << '\n';
         };
         auto deadline = [&](double offset) {
@@ -218,7 +234,7 @@ int main(int argc, char** argv) {
                 std::chrono::duration<double>(offset));
         };
         if (slots.empty()) {
-            do { measured_copy(); } while (std::chrono::steady_clock::now() < deadline(seconds));
+            do { measured_copy(copy_bytes); } while (std::chrono::steady_clock::now() < deadline(seconds));
         } else {
             for (size_t index = 0; index < slots.size(); ++index) {
                 const auto& slot = slots[index];
@@ -226,7 +242,7 @@ int main(int argc, char** argv) {
                 double actual_start = wall_seconds();
                 size_t first_sample = sample;
                 if (slot.active) {
-                    while (std::chrono::steady_clock::now() < deadline(slot.end)) measured_copy();
+                    while (std::chrono::steady_clock::now() < deadline(slot.end)) measured_copy(slot.copy_bytes);
                 } else std::this_thread::sleep_until(deadline(slot.end));
                 double actual_end = wall_seconds();
                 timeline << index << ',' << slot.label << ',' << slot.active << ','
