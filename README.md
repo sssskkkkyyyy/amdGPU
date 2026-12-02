@@ -179,6 +179,54 @@ nohup python3 -u scripts/run_granularity_channel.py \
 
 查看进度用 `tail -n 30 results/granularity_channel_01.console.log`；中断后加 `--resume` 续跑。完成后返回 `results/granularity_channel_01.tar.gz` 和控制台日志末尾。`ground_truth/` 中的文件用于离线评分，预测阶段不会读取测试标签。
 
+## BER 速率曲线（granularity_rate_sweep_01）
+
+在已有 2 bit/s 同组盲测成功的基础上，测量符号率提高到 2、4、8、10 bit/s 时的 BER。每个符号仍传输 64 MiB、覆盖 64 MiB 主机范围：bit 0 为 16×4 MiB，bit 1 为 4×16 MiB，peer pacing 目标保持 26.4 GB/s。每档 32 个符号（每个 bit 各 16 个），对应符号时长 0.5、0.25、0.125、0.1 秒。
+
+每个速率单独用 8 个奇数轮同组运行训练延迟阈值，并在 8 个偶数轮同组运行上盲测；每档另有 8 个跨组和 8 个 sham 控制运行。报告 BER 的 95% bootstrap 区间以完整运行作为重采样单位，避免把同一运行内的符号误当成独立实验。若训练效应随速率消失或反向，仍会保留固定“高延迟预测 bit 1”的解码方向并报告结果，不会中止曲线分析。该实验测量已知符号边界下的受控信道，不代表从非合作 victim 的秘密中恢复信息。
+
+默认共 128 runs，预计约 55 分钟，另加环境采集、分析和打包。先更新代码并检查计划：
+
+```bash
+git pull --ff-only
+mkdir -p build results
+/opt/rocm/bin/hipcc -O2 -std=c++17 src/transfer_bench.cpp -o build/transfer_bench
+python3 scripts/run_granularity_rate_sweep.py \
+  --out results/granularity_rate_sweep_01 --plan-only
+```
+
+确认计划显示 128 runs 后启动：
+
+```bash
+nohup python3 -u scripts/run_granularity_rate_sweep.py \
+  --out results/granularity_rate_sweep_01 \
+  > results/granularity_rate_sweep_01.console.log 2>&1 < /dev/null &
+```
+
+查看进度：
+
+```bash
+tail -n 30 results/granularity_rate_sweep_01.console.log
+find results/granularity_rate_sweep_01 -name complete.json -type f | wc -l
+```
+
+完成时日志应包含 `Complete:`，完成标记数应为 128，并生成 `results/granularity_rate_sweep_01.tar.gz`。也可检查：
+
+```bash
+grep 'Complete:' results/granularity_rate_sweep_01.console.log
+ls -lh results/granularity_rate_sweep_01.tar.gz
+```
+
+若中断，确认旧进程已退出后续跑：
+
+```bash
+nohup python3 -u scripts/run_granularity_rate_sweep.py \
+  --out results/granularity_rate_sweep_01 --resume \
+  > results/granularity_rate_sweep_01.resume.log 2>&1 < /dev/null &
+```
+
+完成后把压缩包和控制台日志末尾发回；主结果为 `ber_curve.csv`、`analysis.txt` 和 `analysis.json`。
+
 ## 当前实验：随机开关验证（toggle_01）
 
 目标是验证 campaign_01 中同组跨 GPU 的约 0.5% H2D 延迟偏移能否在同一次运行内随传输/空闲切换，并在独立轮次中被检测。默认 36 组，约 131 分钟，另加环境采集、分析和压缩。服务器只需要 Python 标准库与 HIP，无需 sudo 或额外 Python 包。
