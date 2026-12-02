@@ -197,8 +197,14 @@ int main(int argc, char** argv) {
             double target_period_us = target_gb_s > 0
                 ? static_cast<double>(bytes) / (target_gb_s * 1000.0) : 0.0;
             if (target_period_us > us) {
-                std::this_thread::sleep_until(a + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
-                    std::chrono::duration<double, std::micro>(target_period_us)));
+                const auto pace_deadline = a + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double, std::micro>(target_period_us));
+                const auto spin_window = std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double, std::micro>(100.0));
+                const auto sleep_deadline = pace_deadline - spin_window;
+                if (std::chrono::steady_clock::now() < sleep_deadline)
+                    std::this_thread::sleep_until(sleep_deadline);
+                while (std::chrono::steady_clock::now() < pace_deadline) {}
             }
             double period_us = std::chrono::duration<double, std::micro>(
                 std::chrono::steady_clock::now() - a).count();

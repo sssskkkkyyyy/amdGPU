@@ -127,6 +127,35 @@ nohup python3 -u scripts/run_copy_granularity.py \
 
 完成后返回 `results/copy_granularity_01/analysis.txt` 与 `results/copy_granularity_01.tar.gz`。输出目录必须是新目录；本实验只运行合成 DMA 流量。
 
+## DMA 单次拷贝粒度扫描（dma_size_sweep_01）
+
+copy_granularity_01 显示同组 GPU1 的单次 64 MiB H2D 在约 25.85 GB/s paced average 下仍产生约 +10.18 us probe 延迟，而 16×4 MiB 条件在约 26.35 GB/s 下接近零；跨组 64 MiB 单次拷贝也接近零。下一步固定每个 peer batch 的总量和主机足迹都为 64 MiB，只改变每个异步 DMA 操作大小为 4、8、16、32、64 MiB，观察信号从哪个粒度出现。
+
+默认 64 runs：同组五种粒度都按目标平均 26.4 GB/s pacing；另有同组 64 MiB 原速、跨组 64 MiB 原速和 sham 控制。每个条件 8 个独立 run，每 run 16 个随机排列的 3 秒窗口，预计约 70 分钟。实际速率写入 `paced_gb_s`；pacing 会在目标周期前睡眠，并在最后约 100 us 短暂忙等，以减少上轮看到的 sleep overshoot。每次实际测得的 peer 速率仍是解释结果的依据。
+
+```bash
+git pull --ff-only
+mkdir -p build results
+/opt/rocm/bin/hipcc -O2 -std=c++17 src/transfer_bench.cpp -o build/transfer_bench
+python3 scripts/run_dma_size_sweep.py --out results/dma_size_sweep_01 --plan-only
+```
+
+确认计划显示 64 runs 后启动：
+
+```bash
+nohup python3 -u scripts/run_dma_size_sweep.py \
+  --out results/dma_size_sweep_01 \
+  > results/dma_size_sweep_01.console.log 2>&1 < /dev/null &
+```
+
+查看进度：
+
+```bash
+tail -n 30 results/dma_size_sweep_01.console.log
+```
+
+中断后用相同代码和参数加 `--resume` 续跑。完成后返回 `results/dma_size_sweep_01.tar.gz` 与控制台日志末尾。
+
 ## 当前实验：随机开关验证（toggle_01）
 
 目标是验证 campaign_01 中同组跨 GPU 的约 0.5% H2D 延迟偏移能否在同一次运行内随传输/空闲切换，并在独立轮次中被检测。默认 36 组，约 131 分钟，另加环境采集、分析和压缩。服务器只需要 Python 标准库与 HIP，无需 sudo 或额外 Python 包。
