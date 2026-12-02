@@ -20,15 +20,15 @@ from run_toggle_campaign import atomic_json, monitor, preflight, sensors
 
 def make_trials(args):
     rng = random.Random(args.seed)
-    conditions = [("same_fp4", "same_group", args.same_group, 4),
-                  ("same_fp64", "same_group", args.same_group, 64),
-                  ("cross_fp64", "cross_group", args.cross_group, 64),
-                  ("sham", "sham", args.same_group, 64)]
+    conditions = [("same_fp4_reuse", "same_group", args.same_group, 4, "reuse"),
+                  ("same_fp64_spread", "same_group", args.same_group, 64, "spread"),
+                  ("cross_fp64_spread", "cross_group", args.cross_group, 64, "spread"),
+                  ("sham", "sham", args.same_group, 64, "spread")]
     trials = []
     for repeat in range(1, args.repeats + 1):
         block = [dict(id=f"{name}_r{repeat}", name=name, case=case, peer=peer,
-                      footprint_mib=footprint, repeat=repeat,
-                      seed=rng.getrandbits(64)) for name, case, peer, footprint in conditions]
+                      footprint_mib=footprint, footprint_layout=layout, repeat=repeat,
+                      seed=rng.getrandbits(64)) for name, case, peer, footprint, layout in conditions]
         rng.shuffle(block)
         trials.extend(block)
     return trials
@@ -87,7 +87,7 @@ def summarize(root, trials):
                             window_auc=paired_auc(active, idle), active_windows=len(active), idle_windows=len(idle),
                             peer_active_median_GB_s=percentile(active_peer_samples, .5) if active_peer_samples else None))
     aggregate = []
-    for condition in ("same_fp4", "same_fp64", "cross_fp64", "sham"):
+    for condition in ("same_fp4_reuse", "same_fp64_spread", "cross_fp64_spread", "sham"):
         selected = sorted((r for r in records if r["condition"] == condition), key=lambda x: x["repeat"])
         if not selected:
             continue
@@ -129,11 +129,13 @@ def run_trial(binary, directory, item, config, machine):
     commands=[];processes=[];streams=[]
     metadata=dict(item,start_at=start,exit_codes=[],commands=commands,probe_cpu=machine["probe_cpu"],peer_cpu=machine["peer_cpu"],timeline=[])
     try:
-        roles=(("probe",config["device"],machine["probe_cpu"],"h2d",64,64,env_probe),
-               ("peer",item["peer"],machine["peer_cpu"],"h2d",64,item["footprint_mib"],env_peer))
-        for role,device,cpu,direction,size,footprint,env in roles:
+        roles=(("probe",config["device"],machine["probe_cpu"],"h2d",64,64,64,"spread",env_probe),
+               ("peer",item["peer"],machine["peer_cpu"],"h2d",64,item["footprint_mib"],4,item["footprint_layout"],env_peer))
+        for role,device,cpu,direction,size,footprint,chunk,layout,env in roles:
             command=[str(binary),"--device",str(device),"--cpu",str(cpu),"--direction",direction,"--memory","pinned",
-                     "--bytes",str(size*1024**2),"--footprint",str(footprint*1024**2),"--seconds",str(config["slots"]*config["slot_seconds"]),
+                     "--bytes",str(size*1024**2),"--copy-bytes",str(chunk*1024**2),
+                     "--footprint",str(footprint*1024**2),"--footprint-layout",layout,
+                     "--seconds",str(config["slots"]*config["slot_seconds"]),
                      "--start-at",str(start),"--placement",str(directory/f"{role}_placement.txt")]
             if role=="peer": command += ["--schedule",str(schedule),"--timeline",str(directory/"timeline.csv")]
             commands.append(command)
@@ -181,14 +183,17 @@ def main():
     trials=make_trials(a)
     config=dict(device=a.device,same_group=a.same_group,cross_group=a.cross_group,repeats=a.repeats,slots=a.slots,
                 slot_seconds=a.slot_seconds,guard_seconds=a.guard_seconds,probe_bytes=64*1024**2,probe_footprint_mib=64,
-                probe_direction="h2d",peer_direction="h2d",probe_sdma="1",peer_sdma="1",trials=trials)
+                probe_direction="h2d",peer_direction="h2d",probe_sdma="1",peer_sdma="1",
+                copy_chunk_mib=4,peer_footprint_layouts={"4":"reuse","64":"spread"},trials=trials)
     print(f"{len(trials)} runs; approximately {len(trials)*(a.slots*a.slot_seconds+18)/60:.0f} minutes",flush=True)
     if a.plan_only: print(json.dumps(config,indent=2));return
     if not sys.platform.startswith("linux"):p.error("Run on Linux ROCm server")
     root=Path(__file__).resolve().parent.parent
     if Path.cwd().resolve()!=root:p.error("Run from repository root")
     binary=a.binary.resolve(strict=True)
-    if "--footprint" not in subprocess.check_output([str(binary),"--help"],text=True):raise ValueError("Recompile binary with footprint support")
+    help_text=subprocess.check_output([str(binary),"--help"],text=True)
+    if any(flag not in help_text for flag in ("--footprint", "--footprint-layout", "--copy-bytes")):
+        raise ValueError("Recompile binary with matched-copy footprint support")
     machine=preflight(binary,SimpleNamespace(device=a.device,same_group=a.same_group,cross_group=a.cross_group,probe_cpu=a.probe_cpu,peer_cpu=a.peer_cpu))
     digest=hashlib.sha256()
     for f in (binary,Path(__file__).resolve(),root/"scripts/run_toggle_campaign.py",root/"scripts/analyze_toggle.py",root/"src/transfer_bench.cpp"):

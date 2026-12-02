@@ -39,9 +39,16 @@ nohup python3 -u scripts/run_mechanism_campaign.py --out results/mechanism_01 --
 
 完成后将 `results/mechanism_01/analysis.txt` 与 `results/mechanism_01.tar.gz` 发回。失败时把控制台日志末尾和失败 attempt 的日志发回。此实验依然只使用合成传输，且没有强制绑定 NUMA 内存；其结果用于机制筛选，不等同于真实应用侧信道攻击。
 
-## 足迹效应确认（footprint_replication_01）
+## 匹配复制次数的足迹确认（footprint_replication_03）
 
-用于独立确认 mechanism_01 中最强的 GPU0 H2D probe / peer H2D 信号。固定 GPU0 的 64 MiB H2D 探测，peer 按随机开关做 H2D，比较同组 4 MiB 足迹、同组 64 MiB 足迹、跨组 64 MiB 足迹和同组 sham。4 MiB 条件将同一地址范围复制 16 次；每个样本总 DMA 仍为 64 MiB。每条件默认 8 个独立 run，每 run 16 个 3 秒窗口，预计约 35 分钟。
+用于确认 mechanism_01/02 中 GPU0 H2D probe / peer H2D 信号是否随受害主机地址足迹变化。固定 GPU0 的 64 MiB H2D 探测，peer 按随机开关做 H2D。**Peer** 在所有活动条件的每个样本均发出 16 次、每次 4 MiB 的 `hipMemcpyAsync`，并在样本末尾同步：
+
+- 同组小足迹：16 次均重用同一 4 MiB 区域，总 DMA 64 MiB，足迹 4 MiB。
+- 同组大足迹：16 次分别复制 16 个不重叠的 4 MiB 区域，总 DMA 64 MiB，足迹 64 MiB。
+- 跨组大足迹：与同组大足迹相同，但 peer 使用 GPU2。
+- sham：peer 在 GPU1 初始化、预热后，测量窗口内空闲。
+
+这样控制每样本 DMA 调用数、每次调用大小与同步次数。两种地址模式的实际吞吐仍需以结果中的 peer 带宽核对。每条件默认 8 个独立 run，每 run 16 个 3 秒窗口，预计约 35 分钟。
 
 主要指标是**每个 run 内** active 与 idle 窗口 probe 中位数之差。报告 8 个独立 run 的配对差、中位数、按 run 重采样的 95% bootstrap 区间、正差比例及窗口 AUC。sham 使用随机伪标签得到负对照差。窗口只构成 run 内测量，不作为独立统计重复。这个主分析不拟合跨 run 的绝对延迟阈值。
 
@@ -49,34 +56,32 @@ nohup python3 -u scripts/run_mechanism_campaign.py --out results/mechanism_01 --
 git pull --ff-only
 mkdir -p build results
 /opt/rocm/bin/hipcc -O2 -std=c++17 src/transfer_bench.cpp -o build/transfer_bench
-python3 scripts/run_footprint_replication.py --out results/footprint_replication_01 --plan-only
+python3 scripts/run_footprint_replication.py --out results/footprint_replication_03 --plan-only
 ```
 
 确认计划是 32 runs 后启动：
 
 ```bash
 nohup python3 -u scripts/run_footprint_replication.py \
-  --out results/footprint_replication_01 \
-  > results/footprint_replication_01.console.log 2>&1 < /dev/null &
+  --out results/footprint_replication_03 \
+  > results/footprint_replication_03.console.log 2>&1 < /dev/null &
 ```
 
 查看进度：
 
 ```bash
-tail -n 30 results/footprint_replication_01.console.log
+tail -n 30 results/footprint_replication_03.console.log
 ```
 
 中断后保留目录，用原代码和配置续跑：
 
 ```bash
 nohup python3 -u scripts/run_footprint_replication.py \
-  --out results/footprint_replication_01 --resume \
-  >> results/footprint_replication_01.console.log 2>&1 < /dev/null &
+  --out results/footprint_replication_03 --resume \
+  >> results/footprint_replication_03.console.log 2>&1 < /dev/null &
 ```
 
-若旧版 `footprint_replication_01` 已因汇总 KeyError 停止，修复版本的代码指纹会与旧计划不同。请保留旧目录用于审计，用新目录 `results/footprint_replication_02` 从头运行；最多只重复已完成的首个短 run。
-
-结束后返回 `results/footprint_replication_01/analysis.txt` 和 `results/footprint_replication_01.tar.gz`。结果仍是合成流量下的机制复现，NUMA 内存页位置会被记录但不强制绑定。
+结束后返回 `results/footprint_replication_03/analysis.txt` 和 `results/footprint_replication_03.tar.gz`。结果仍是合成流量下的机制复现，NUMA 内存页位置会被记录但不强制绑定。
 
 ## 当前实验：随机开关验证（toggle_01）
 
