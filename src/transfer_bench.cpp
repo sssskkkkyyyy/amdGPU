@@ -26,7 +26,7 @@ int main(int argc, char** argv) {
     try {
         int device = 0, cpu = -1;
         size_t bytes = 16 * 1024 * 1024, copy_bytes = 0;
-        double seconds = 20, start_at = 0;
+        double seconds = 20, start_at = 0, target_gb_s = 0;
         size_t footprint = 0;
         std::string direction = "h2d", memory = "pinned";
         std::string schedule_path, timeline_path, placement_path, footprint_layout = "reuse";
@@ -49,7 +49,8 @@ int main(int argc, char** argv) {
                 std::cout << "--device N --bytes N --seconds N --direction h2d|d2h "
                              "--memory pinned|pageable --start-at UNIX_SECONDS --cpu N "
                              "--schedule CSV --timeline CSV --placement FILE --footprint N "
-                             "--footprint-layout reuse|spread --copy-bytes N; --list\n";
+                             "--footprint-layout reuse|spread --copy-bytes N "
+                             "--target-gb-s GB_S; --list\n";
                 return 0;
             }
             if (i + 1 == argc) throw std::runtime_error("Missing value for " + arg);
@@ -60,6 +61,7 @@ int main(int argc, char** argv) {
             else if (arg == "--direction") direction = value;
             else if (arg == "--memory") memory = value;
             else if (arg == "--start-at") start_at = std::stod(value);
+            else if (arg == "--target-gb-s") target_gb_s = std::stod(value);
             else if (arg == "--cpu") cpu = std::stoi(value);
             else if (arg == "--schedule") schedule_path = value;
             else if (arg == "--timeline") timeline_path = value;
@@ -70,7 +72,8 @@ int main(int argc, char** argv) {
             else throw std::runtime_error("Unknown option " + arg);
         }
         if (!bytes || bytes > (size_t(1) << 30) || !(seconds > 0 && seconds <= 3600)
-            || !std::isfinite(seconds) || !std::isfinite(start_at))
+            || !std::isfinite(seconds) || !std::isfinite(start_at)
+            || !std::isfinite(target_gb_s) || target_gb_s < 0 || target_gb_s > 1000)
             throw std::runtime_error("bytes must be 1..1GiB; seconds must be 0..3600");
         if ((direction != "h2d" && direction != "d2h") ||
             (memory != "pinned" && memory != "pageable"))
@@ -182,7 +185,7 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         if (!slots.empty() && wall_seconds() - start_at > .25)
             throw std::runtime_error("Scheduled peer missed shared start deadline");
-        std::cout << "sample,unix_start,device,direction,memory,bytes,copy_bytes,footprint,footprint_layout,elapsed_us,gb_s\n";
+        std::cout << "sample,unix_start,device,direction,memory,bytes,copy_bytes,footprint,footprint_layout,elapsed_us,gb_s,period_us,paced_gb_s\n";
         const auto begin = std::chrono::steady_clock::now();
         size_t sample = 0;
         auto measured_copy = [&]() {
@@ -191,10 +194,18 @@ int main(int argc, char** argv) {
             copy();
             auto b = std::chrono::steady_clock::now();
             double us = std::chrono::duration<double, std::micro>(b - a).count();
+            double target_period_us = target_gb_s > 0
+                ? static_cast<double>(bytes) / (target_gb_s * 1000.0) : 0.0;
+            if (target_period_us > us) {
+                std::this_thread::sleep_until(a + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double, std::micro>(target_period_us)));
+            }
+            double period_us = std::chrono::duration<double, std::micro>(
+                std::chrono::steady_clock::now() - a).count();
             std::cout << sample++ << ',' << std::fixed << std::setprecision(6)
                       << timestamp << ',' << device << ',' << direction << ',' << memory
                       << ',' << bytes << ',' << copy_bytes << ',' << active_bytes << ',' << footprint_layout << ',' << us << ','
-                      << bytes / us / 1000.0 << '\n';
+                      << bytes / us / 1000.0 << ',' << period_us << ',' << bytes / period_us / 1000.0 << '\n';
         };
         auto deadline = [&](double offset) {
             return begin + std::chrono::duration_cast<std::chrono::steady_clock::duration>(

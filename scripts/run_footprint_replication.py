@@ -75,7 +75,7 @@ def summarize(root, trials):
         peer = root / trial["id"] / record["attempt"] / "peer.csv"
         with peer.open(newline="", encoding="utf-8") as stream:
             peer_rows = list(csv.DictReader(stream))
-        active_peer_samples = [float(r["gb_s"]) for r in peer_rows
+        active_peer_samples = [float(r.get("paced_gb_s") or r["gb_s"]) for r in peer_rows
                                if any(int(slot["active"]) == 1 and
                                       float(slot["unix_start"]) <= float(r["unix_start"]) < float(slot["unix_end"])
                                       for slot in run_metadata["timeline"])]
@@ -87,7 +87,7 @@ def summarize(root, trials):
                             window_auc=paired_auc(active, idle), active_windows=len(active), idle_windows=len(idle),
                             peer_active_median_GB_s=percentile(active_peer_samples, .5) if active_peer_samples else None))
     aggregate = []
-    for condition in ("same_fp4_reuse", "same_fp64_spread", "cross_fp64_spread", "sham"):
+    for condition in dict.fromkeys(trial["name"] for trial in trials):
         selected = sorted((r for r in records if r["condition"] == condition), key=lambda x: x["repeat"])
         if not selected:
             continue
@@ -129,14 +129,17 @@ def run_trial(binary, directory, item, config, machine):
     commands=[];processes=[];streams=[]
     metadata=dict(item,start_at=start,exit_codes=[],commands=commands,probe_cpu=machine["probe_cpu"],peer_cpu=machine["peer_cpu"],timeline=[])
     try:
-        roles=(("probe",config["device"],machine["probe_cpu"],"h2d",64,64,64,"spread",env_probe),
-               ("peer",item["peer"],machine["peer_cpu"],"h2d",64,item["footprint_mib"],4,item["footprint_layout"],env_peer))
-        for role,device,cpu,direction,size,footprint,chunk,layout,env in roles:
+        roles=(("probe",config["device"],machine["probe_cpu"],"h2d",64,64,64,"spread",None,env_probe),
+               ("peer",item["peer"],machine["peer_cpu"],"h2d",64,item["footprint_mib"],
+                item.get("copy_mib",4),item["footprint_layout"],item.get("target_gb_s"),env_peer))
+        for role,device,cpu,direction,size,footprint,chunk,layout,target_gb_s,env in roles:
             command=[str(binary),"--device",str(device),"--cpu",str(cpu),"--direction",direction,"--memory","pinned",
                      "--bytes",str(size*1024**2),"--copy-bytes",str(chunk*1024**2),
                      "--footprint",str(footprint*1024**2),"--footprint-layout",layout,
                      "--seconds",str(config["slots"]*config["slot_seconds"]),
                      "--start-at",str(start),"--placement",str(directory/f"{role}_placement.txt")]
+            if target_gb_s is not None:
+                command += ["--target-gb-s",str(target_gb_s)]
             if role=="peer": command += ["--schedule",str(schedule),"--timeline",str(directory/"timeline.csv")]
             commands.append(command)
             out=(directory/f"{role}.csv").open("w",encoding="utf-8");err=(directory/f"{role}.log").open("w",encoding="utf-8");streams += [out,err]

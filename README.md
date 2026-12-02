@@ -83,6 +83,50 @@ nohup python3 -u scripts/run_footprint_replication.py \
 
 结束后返回 `results/footprint_replication_03/analysis.txt` 和 `results/footprint_replication_03.tar.gz`。结果仍是合成流量下的机制复现，NUMA 内存页位置会被记录但不强制绑定。
 
+## 拷贝粒度与带宽区分实验（copy_granularity_01）
+
+footprint_replication_03 把 peer 总 DMA 量、拷贝次数和单次大小匹配后，4 MiB 与 64 MiB 足迹均未出现先前观察到的正向延迟信号。此前强信号来自一次 64 MiB 拷贝，和 16 次 4 MiB 拷贝相比还同时改变了单次 DMA 粒度及有效传输率。本实验在同一随机分块 campaign 中区分这些因素：
+
+- 同组 16×4 MiB，4 MiB 区域复用；
+- 同组 16×4 MiB，分布到 64 MiB 区域；
+- 同组 1×64 MiB，原生速率；
+- 同组 1×64 MiB，按每次样本周期限速到 26.4 GB/s，以匹配前两种条件的实测平均速率；
+- 跨组 1×64 MiB，原生速率；
+- 同组 sham。
+
+每个条件默认 8 个独立 run；每个 run 有 16 个随机排列的 3 秒窗口，总计 48 runs，约 53 分钟。`elapsed_us` / `gb_s` 保留单次拷贝的实际耗时与速率；`period_us` / `paced_gb_s` 包含限速等待，用来核对限速条件的实际平均速率。限速条件并不会降低拷贝正在进行时的瞬时 DMA 速率，因此分析时仍要把“单次拷贝粒度”和“总体平均流量”分开解释。
+
+```bash
+git pull --ff-only
+mkdir -p build results
+/opt/rocm/bin/hipcc -O2 -std=c++17 src/transfer_bench.cpp -o build/transfer_bench
+python3 scripts/run_copy_granularity.py --out results/copy_granularity_01 --plan-only
+```
+
+核对计划显示 48 runs 后再启动：
+
+```bash
+nohup python3 -u scripts/run_copy_granularity.py \
+  --out results/copy_granularity_01 \
+  > results/copy_granularity_01.console.log 2>&1 < /dev/null &
+```
+
+查看进度：
+
+```bash
+tail -n 30 results/copy_granularity_01.console.log
+```
+
+中断后用相同代码和参数续跑：
+
+```bash
+nohup python3 -u scripts/run_copy_granularity.py \
+  --out results/copy_granularity_01 --resume \
+  >> results/copy_granularity_01.console.log 2>&1 < /dev/null &
+```
+
+完成后返回 `results/copy_granularity_01/analysis.txt` 与 `results/copy_granularity_01.tar.gz`。输出目录必须是新目录；本实验只运行合成 DMA 流量。
+
 ## 当前实验：随机开关验证（toggle_01）
 
 目标是验证 campaign_01 中同组跨 GPU 的约 0.5% H2D 延迟偏移能否在同一次运行内随传输/空闲切换，并在独立轮次中被检测。默认 36 组，约 131 分钟，另加环境采集、分析和压缩。服务器只需要 Python 标准库与 HIP，无需 sudo 或额外 Python 包。
