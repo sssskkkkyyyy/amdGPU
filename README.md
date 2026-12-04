@@ -1,6 +1,57 @@
-# MI210 CPU–GPU 传输隔离测试
+# AMD MI210 GPU 共享资源与传输安全实验
 
-本地维护代码，通过 Git 同步到 Linux ROCm 服务器运行。当前提供 H2D/D2H 单卡基线与双进程共跑，支持不同 GPU 和同一 GPU。硬件访问和时间测量均在服务器进行。
+本地维护代码，通过 Git 同步到 Linux ROCm 服务器运行。仓库原有 H2D/D2H 传输隔离实验，并新增 MI210 CDNA2 TCC/L2 地址偏移争用筛查。硬件访问和时间测量均在服务器进行。
+
+## MI210 TCC/L2 偏移争用筛查（tcc_probe_01）
+
+本批实验先检验一个 AMD 架构机制：两个独立进程在同一张 MI210 上运行时，探测者对 GPU 自有地址集合的延迟是否会受到受害者 TCC/L2 访问影响。代码扫描 32 个候选偏移（每档 256B），受害者在 64MiB 分配中按选定偏移和 8192B 步长访问 2048 个地址，探测者轮询全部 32 个偏移。32 路、256B 交错以及地址 hash 来自 CDNA2/ROCm 文档，但实际地址到通道的映射尚未确认，因此偏移编号只是候选值，不能称为 TCC channel ID。
+
+每轮包含随机交错的 active/idle 窗口。`victim_read` 条件在 active 窗口运行 GPU 读 kernel；`sham` 进程始终不运行 kernel，但仍使用随机伪标签。默认 32 个受害偏移各做 4 个独立 run，另做 8 个 sham run，共 136 runs，测量时间约 41 分钟，另加每轮初始化与汇总时间。探测者和受害者使用独立 GPU 分配，不共享数据。
+
+这是**探索性机制筛查**，不是已成立的攻击结果，也不直接测 H2D/D2H。即使出现稳定延迟差，也不能单独证明来源就是 TCC；GPU 调度和其他共享资源仍是替代解释。代码按所有候选偏移排序，存在多重比较，因此最高分组合必须在后续预先选定并独立重复确认。ROCm TCC 计数器可用于后续机制验证，不应假设攻击者能访问这些计数器。
+
+服务器运行：
+
+```bash
+git pull --ff-only
+mkdir -p build results
+/opt/rocm/bin/hipcc -O2 -std=c++17 src/tcc_probe.cpp -o build/tcc_probe
+python3 scripts/run_tcc_probe.py --out results/tcc_probe_01 --device 0 --plan-only
+```
+
+先确认计划是 136 runs、32 个候选偏移和 8 个 sham runs，再启动：
+
+```bash
+nohup python3 -u scripts/run_tcc_probe.py \
+  --out results/tcc_probe_01 --device 0 \
+  > results/tcc_probe_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_probe_01.pid
+```
+
+查看是否运行及进度：
+
+```bash
+tail -n 20 results/tcc_probe_01.console.log
+pgrep -af 'run_tcc_probe.py|build/tcc_probe'
+```
+
+运行成功的判据是控制台打印 `Complete:`，并且以下两个文件存在：
+
+```bash
+test -f results/tcc_probe_01/analysis.txt && echo ANALYSIS_READY
+test -f results/tcc_probe_01.tar.gz && echo ARCHIVE_READY
+```
+
+如果 SSH 断开，`nohup` 任务会继续。中断或角色进程失败时保留原目录和日志；确认旧进程已退出后，使用相同代码和参数续跑：
+
+```bash
+nohup python3 -u scripts/run_tcc_probe.py \
+  --out results/tcc_probe_01 --device 0 --resume \
+  >> results/tcc_probe_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_probe_01.resume.pid
+```
+
+完成后请把 `results/tcc_probe_01.tar.gz` 发回。若失败或中断，再附上 `tail -n 80 results/tcc_probe_01.console.log` 的输出。归档含原始 probe/victim CSV、每轮计划和日志、环境信息、`mapping.csv` 与分析；无需单独压缩 CSV。
 
 ## 机制区分实验（mechanism_01）
 

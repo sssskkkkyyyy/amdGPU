@@ -6,3 +6,9 @@ add_custom_command(OUTPUT "${BENCH}"
   COMMAND "${HIPCC}" -O2 -std=c++17 "${CMAKE_CURRENT_SOURCE_DIR}/src/transfer_bench.cpp" -o "${BENCH}"
   DEPENDS src/transfer_bench.cpp VERBATIM)
 add_custom_target(transfer_benchmark ALL DEPENDS "${BENCH}")
+
+set(TCC_BENCH "${CMAKE_CURRENT_BINARY_DIR}/tcc_probe")
+add_custom_command(OUTPUT "${TCC_BENCH}"
+  COMMAND "${HIPCC}" -O2 -std=c++17 "${CMAKE_CURRENT_SOURCE_DIR}/src/tcc_probe.cpp" -o "${TCC_BENCH}"
+  DEPENDS src/tcc_probe.cpp VERBATIM)
+add_custom_target(tcc_probe_benchmark ALL DEPENDS "${TCC_BENCH}")
