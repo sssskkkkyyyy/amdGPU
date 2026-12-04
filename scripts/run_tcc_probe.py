@@ -260,6 +260,9 @@ def main():
     except (OSError, subprocess.CalledProcessError):
         plan["git_commit"] = None
         plan["git_status"] = "unavailable"
+    # Normalize integer dictionary keys and tuples exactly as they are stored in JSON;
+    # the same plan must compare equal when resuming a campaign.
+    plan = json.loads(json.dumps(plan))
     out = args.out.resolve()
     if args.resume:
         saved = json.loads((out / "plan.json").read_text(encoding="utf-8"))
