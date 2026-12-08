@@ -53,6 +53,8 @@ echo $! > results/tcc_probe_01.resume.pid
 
 完成后请把 `results/tcc_probe_01.tar.gz` 发回。若失败或中断，再附上 `tail -n 80 results/tcc_probe_01.console.log` 的输出。归档含原始 probe/victim CSV、每轮计划和日志、环境信息、`mapping.csv` 与分析；无需单独压缩 CSV。
 
+首批结果的当前判断见 [tcc_probe_01 初步分析](docs/tcc_probe_01_analysis.md)：存在同卡进程活动相关的普遍时延差，但暂未看到偏移特异的 TCC 碰撞图样。
+
 ## 机制区分实验（mechanism_01）
 
 此批次检验 MI210 上的跨 GPU 信号是否依赖传输方向、被访问的主机缓冲区足迹，以及 PCIe 分组。每个样本总 DMA 量固定为 64 MiB。4 MiB 足迹条件把同一个 pinned host 区域重复搬运 16 次；64 MiB 足迹条件搬运整个区域一次。两者覆盖的主机页数不同，总载荷相同。GPU0 的 probe 一直搬运 64 MiB，只改变自身 H2D/D2H 方向；peer 在 GPU1 同组或 GPU2 跨组，按随机窗口开关，分别做 H2D/D2H。另有同 GPU1 的 sham（peer 已初始化和预热，但在测量窗口内不发拷贝）。双方 SDMA 固定为 1，CPU 各绑定到一个本地不同物理核，记录内存放置和可用遥测。4 MiB 条件由 16 次异步复制组成，会有更多 DMA 描述符和复制调用；因此需同时查看耗时、有效带宽与拓扑对照，不能只把延迟差归因于 IOMMU 足迹。
