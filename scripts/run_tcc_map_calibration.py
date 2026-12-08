@@ -103,7 +103,7 @@ def write_plan(path: Path, patterns: list[dict[str, int | str]]) -> None:
 def load_or_create_plan(out_dir: Path, args: argparse.Namespace, commit: str) -> dict:
     path = out_dir / "plan.json"
     config = {
-        "experiment": "tcc_map_calibration",
+        "experiment": "tcc_map_calibration_02",
         "device": args.device,
         "runs": args.runs,
         "seed": args.seed,
@@ -201,10 +201,10 @@ def check_preflight(result_json: Path) -> dict:
         dispatch = callback["dispatch_data"]["dispatch_info"]
         symbol = symbols.get(dispatch["kernel_id"], {})
         name = symbol.get("demangled_kernel_name", "") + symbol.get("kernel_name", "")
-        if "tcc_cal_read" in name or "tcc_cal_control" in name:
+        if "tcc_cal_probe" in name:
             callbacks.append((callback, dispatch))
     if len(callbacks) != 2:
-        raise RuntimeError(f"preflight found {len(callbacks)} target kernels; expected 2")
+        raise RuntimeError(f"preflight found {len(callbacks)} probe dispatches; expected 2")
 
     counts = {}
     for callback, dispatch in callbacks:
@@ -215,7 +215,7 @@ def check_preflight(result_json: Path) -> dict:
             )
             if name in name_counts:
                 name_counts[name] += 1
-        counts[str(dispatch["kernel_id"])] = name_counts
+        counts[str(dispatch["dispatch_id"])] = name_counts
         if any(count != 32 for count in name_counts.values()):
             raise RuntimeError(
                 f"preflight kernel {dispatch['kernel_id']} returned counter dimensions "
@@ -316,7 +316,7 @@ def main() -> int:
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--runs", type=int, default=8)
     parser.add_argument("--seed", type=int, default=20261209)
-    parser.add_argument("--out", default="results/tcc_map_calibration_01")
+    parser.add_argument("--out", default="results/tcc_map_calibration_02")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args()

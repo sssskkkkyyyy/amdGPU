@@ -34,33 +34,18 @@ constexpr unsigned int kBlocks = 256;
 constexpr size_t kSlotBytes = 10ull * 1024 * 1024;
 constexpr size_t kFootprintBytes = 8ull * 1024 * 1024;
 
-__global__ void tcc_cal_read(const uint32_t *input, uint64_t *partial,
-                             size_t base_offset_bytes, size_t stride_bytes,
-                             size_t address_count) {
+__global__ void tcc_cal_probe(const uint32_t *input, uint64_t *partial,
+                              size_t base_offset_bytes, size_t stride_bytes,
+                              size_t address_count, bool read_input) {
   const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   uint64_t value = 0;
   if (tid < address_count) {
     const size_t byte_offset = base_offset_bytes + tid * stride_bytes;
-    value = input[byte_offset / sizeof(uint32_t)];
-  }
-  __shared__ uint64_t block_sum[kThreads];
-  block_sum[threadIdx.x] = value;
-  __syncthreads();
-  for (unsigned int offset = kThreads / 2; offset > 0; offset >>= 1) {
-    if (threadIdx.x < offset) {
-      block_sum[threadIdx.x] += block_sum[threadIdx.x + offset];
+    if (read_input) {
+      value = input[byte_offset / sizeof(uint32_t)];
+    } else {
+      value = byte_offset / sizeof(uint32_t);
     }
-    __syncthreads();
-  }
-  if (threadIdx.x == 0) partial[blockIdx.x] = block_sum[0];
-}
-
-__global__ void tcc_cal_control(uint64_t *partial, size_t address_count,
-                                uint64_t salt) {
-  const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  uint64_t value = 0;
-  if (tid < address_count) {
-    value = (static_cast<uint64_t>(tid) ^ salt) * 0x9e3779b97f4a7c15ull + 1;
   }
   __shared__ uint64_t block_sum[kThreads];
   block_sum[threadIdx.x] = value;
@@ -181,16 +166,11 @@ int main(int argc, char **argv) {
                 pattern.stride_bytes, pattern.base_offset_bytes,
                 pattern.region_slot, pattern.address_count);
     std::fflush(stdout);
-    if (pattern.read_input) {
-      hipLaunchKernelGGL(tcc_cal_read, dim3(kBlocks), dim3(kThreads), 0, 0,
-                         device_input, device_partial,
-                         pattern.region_slot * kSlotBytes + pattern.base_offset_bytes,
-                         pattern.stride_bytes, pattern.address_count);
-    } else {
-      constexpr uint64_t salt = 0xd1b54a32d192ed03ull;
-      hipLaunchKernelGGL(tcc_cal_control, dim3(kBlocks), dim3(kThreads), 0, 0,
-                         device_partial, pattern.address_count, salt);
-    }
+    hipLaunchKernelGGL(
+        tcc_cal_probe, dim3(kBlocks), dim3(kThreads), 0, 0, device_input,
+        device_partial,
+        pattern.region_slot * kSlotBytes + pattern.base_offset_bytes,
+        pattern.stride_bytes, pattern.address_count, pattern.read_input);
     HIP_CHECK(hipGetLastError());
   }
   HIP_CHECK(hipDeviceSynchronize());

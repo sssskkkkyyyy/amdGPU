@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import statistics
 from collections import defaultdict
 from pathlib import Path
@@ -68,18 +69,14 @@ def load_attempt(attempt: Path) -> tuple[list[dict], list[dict], list[str]]:
     target_kernel_ids = {
         kernel_id
         for kernel_id, item in symbols.items()
-        if "tcc_cal_read" in (item.get("demangled_kernel_name", "") + item.get("kernel_name", ""))
-        or "tcc_cal_control"
+        if "tcc_cal_probe"
         in (item.get("demangled_kernel_name", "") + item.get("kernel_name", ""))
     }
     callbacks = []
     for callback in root.get("callback_records", {}).get("counter_collection", []):
         dispatch = callback["dispatch_data"]["dispatch_info"]
         if dispatch["kernel_id"] in target_kernel_ids:
-            symbol = symbols[dispatch["kernel_id"]]
-            name = symbol.get("demangled_kernel_name", "") + symbol.get("kernel_name", "")
-            condition = "read" if "tcc_cal_read" in name else "control"
-            callbacks.append((callback, dispatch, condition))
+            callbacks.append((callback, dispatch))
     callbacks.sort(key=lambda item: item[1]["dispatch_id"])
 
     plan = read_csv(attempt / "plan.csv")
@@ -106,15 +103,10 @@ def load_attempt(attempt: Path) -> tuple[list[dict], list[dict], list[str]]:
 
     instance_rows = []
     summary_rows = []
-    for index, ((callback, dispatch, callback_condition), plan_row) in enumerate(
+    for index, ((callback, dispatch), plan_row) in enumerate(
         zip(callbacks, plan), start=1
     ):
         condition = plan_row["condition"]
-        if condition != callback_condition:
-            warnings.append(
-                f"{attempt.parent.name}/{attempt.name}: launch {index} planned as "
-                f"{condition}, profiler identified {callback_condition}"
-            )
         values: dict[str, list[float]] = defaultdict(list)
         for record in callback.get("records", []):
             name = counter_names.get(
@@ -344,19 +336,28 @@ def main() -> int:
         f"completed_runs={len(completed_runs)} planned_runs={expected['runs']}",
         f"profiled_target_kernels={len(summary_rows)} planned_target_kernels="
         f"{expected['runs'] * expected['patterns_per_run']}",
-        "Each offset/stride condition has a read kernel and a no-input-read control with the same grid, active-thread count, reduction, and output stores.",
+        "Each offset/stride condition launches the same kernel object twice: a runtime flag enables the input load for read and skips it for control. Both launches use the same grid, active-thread count, address calculation, reduction, and output stores.",
         "Each read pattern covers an 8 MiB address span; strides change the number of distinct addresses. Base offsets are 0 and powers of two from 128 B through 64 KiB.",
-        "Each stride/offset pair uses a disjoint 16 MiB region slot to avoid re-reading the same virtual lines across patterns. Slot assignment is randomized independently for each run to reduce systematic coupling between the low offset and higher address bits.",
+        f"Each stride/offset pair uses a disjoint {expected['region_slot_bytes'] // (1024 * 1024)} MiB region slot to avoid re-reading the same virtual lines across patterns. Slot assignment is randomized independently for each run to reduce systematic coupling between the low offset and higher address bits.",
         "Offset effects compare (read-control) at that offset with (read-control) at offset 0 within the same stride and run; these use different randomized region slots, so the effect is evidence of repeatable offset sensitivity only if it recurs across runs.",
         "These differences are calibration signals, not exact counts of input-only traffic; counter interactions need not be additive.",
         "The profiler emits repeated DIMENSION_INSTANCE values without per-value IDs in this ROCm JSON. CSV ordinal labels mean serialized position, not confirmed physical TCC number.",
         "Independent unit: complete run. The many launches within one run are paired conditions, not independent repetitions.",
         "This experiment does not demonstrate contention, a covert channel, or an attack.",
         "",
-        "Per stride: median over runs of each run's median nonzero-offset TCC_READ effect L1 divided by the offset-zero read-minus-control total.",
+        "Per stride: medians use complete runs as the independent unit. Absolute offset-effect L1 is primary; the normalized ratio grows mechanically when address_count shrinks and must not be compared alone.",
     ]
+    vector_by_pattern: dict[tuple[int, int], dict[str, list[float]]] = defaultdict(dict)
+    for row in effect_vector_rows:
+        key = (row["stride_bytes"], row["base_offset_bytes"])
+        vector = vector_by_pattern[key].setdefault(row["run_id"], [0.0] * 32)
+        vector[row["dimension_instance_ordinal"]] = row["tcc_read_offset_minus_zero"]
+
     for stride in expected["strides_bytes"]:
         per_run = []
+        per_run_l1 = []
+        per_run_raw_effective = []
+        per_run_residual = []
         for run_id in sorted(completed_runs):
             rows = [
                 row
@@ -370,11 +371,68 @@ def main() -> int:
             ]
             if vals:
                 per_run.append(statistics.median(vals))
+            l1_vals = [
+                row["tcc_read_offset_minus_zero_l1"]
+                for row in rows
+                if "tcc_read_offset_minus_zero_l1" in row
+            ]
+            if l1_vals:
+                per_run_l1.append(statistics.median(l1_vals))
+            raw_rows = [
+                row
+                for row in summary_rows
+                if row["run_id"] == run_id
+                and row["stride_bytes"] == stride
+                and row["condition"] == "read"
+            ]
+            if raw_rows:
+                per_run_raw_effective.append(
+                    statistics.median(row["tcc_read_effective_instances"] for row in raw_rows)
+                )
+            zero_rows = [
+                row
+                for row in effect_rows
+                if row["run_id"] == run_id
+                and row["stride_bytes"] == stride
+                and row["base_offset_bytes"] == 0
+                and "tcc_read_read_minus_control_total" in row
+            ]
+            if zero_rows:
+                per_run_residual.append(
+                    zero_rows[0]["tcc_read_read_minus_control_total"]
+                    - expected["fixed_address_span_bytes"] // stride
+                )
+        cosine_values = []
+        for (candidate_stride, offset), by_run in vector_by_pattern.items():
+            if candidate_stride != stride or offset == 0:
+                continue
+            run_vectors = list(by_run.values())
+            for left_index, left in enumerate(run_vectors):
+                left_norm = math.sqrt(sum(value * value for value in left))
+                for right in run_vectors[left_index + 1 :]:
+                    right_norm = math.sqrt(sum(value * value for value in right))
+                    if left_norm and right_norm:
+                        cosine_values.append(
+                            sum(a * b for a, b in zip(left, right))
+                            / (left_norm * right_norm)
+                        )
         if per_run:
+            median_cosine = statistics.median(cosine_values) if cosine_values else float("nan")
+            median_l1 = statistics.median(per_run_l1) if per_run_l1 else float("nan")
+            median_raw_effective = (
+                statistics.median(per_run_raw_effective)
+                if per_run_raw_effective
+                else float("nan")
+            )
+            median_residual = statistics.median(per_run_residual) if per_run_residual else float("nan")
             lines.append(
-                f"  stride={stride:5d}B address_count={expected['fixed_address_span_bytes'] // stride}: "
-                f"median_run_effect_l1_over_baseline_total={statistics.median(per_run):.5f} "
-                f"run_range=[{min(per_run):.5f},{max(per_run):.5f}] n_runs={len(per_run)}"
+                f"  stride={stride:5d}B count={expected['fixed_address_span_bytes'] // stride}: "
+                f"read_effective={median_raw_effective:.2f}/32 "
+                f"offset_L1={median_l1:.1f} "
+                f"offset_L1/baseline_total={statistics.median(per_run):.5f} "
+                f"offset_vector_cosine={median_cosine:.3f} "
+                f"read-control residual={median_residual:.1f} "
+                f"n_runs={len(per_run)}"
             )
     if warnings:
         lines.extend(["", "Warnings:"])
