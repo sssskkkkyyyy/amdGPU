@@ -202,6 +202,10 @@ def main() -> int:
         warnings.extend(run_warnings)
         if summary_part:
             completed_runs.add(attempt.parent.name)
+    if len(completed_runs) != expected.get("runs"):
+        warnings.append(
+            f"completed {len(completed_runs)} of {expected.get('runs')} planned independent runs"
+        )
 
     write_csv(
         root / "tcc_instances.csv",

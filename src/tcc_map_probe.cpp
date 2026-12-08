@@ -1,6 +1,7 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -55,9 +56,14 @@ __global__ void tcc_map_read_pattern(const uint32_t *input, uint64_t *partial,
 }
 
 bool parse_size(const std::string &text, size_t *value) {
+  std::string trimmed = text;
+  while (!trimmed.empty() &&
+         std::isspace(static_cast<unsigned char>(trimmed.back()))) {
+    trimmed.pop_back();
+  }
   char *end = nullptr;
-  const unsigned long long parsed = std::strtoull(text.c_str(), &end, 10);
-  if (end == text.c_str() || *end != '\0') return false;
+  const unsigned long long parsed = std::strtoull(trimmed.c_str(), &end, 10);
+  if (trimmed.empty() || end == trimmed.c_str() || *end != '\0') return false;
   *value = static_cast<size_t>(parsed);
   return true;
 }

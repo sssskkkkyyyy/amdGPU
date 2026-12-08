@@ -71,6 +71,7 @@ def write_plan(path: Path, patterns: list[dict[str, int]]) -> None:
                 "base_offset_bytes",
                 "address_count",
             ),
+            lineterminator="\n",
         )
         writer.writeheader()
         writer.writerows(patterns)
@@ -104,7 +105,21 @@ def load_or_create_plan(out_dir: Path, args: argparse.Namespace, commit: str) ->
         if not args.resume:
             raise SystemExit(f"output already has a plan; use --resume: {out_dir}")
         existing = json.loads(path.read_text(encoding="utf-8"))
+        if existing.get("git_commit") != commit:
+            completed = list(out_dir.glob("run_*/attempt_*/complete.json"))
+            if completed:
+                raise SystemExit(
+                    "cannot resume with changed code after successful runs; "
+                    "use a new output directory"
+                )
+            existing["git_commit"] = commit
+            existing["code_revision_updated_utc"] = time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime()
+            )
+            path.write_text(json.dumps(existing, indent=2) + "\n", encoding="utf-8")
         for key, value in config.items():
+            if key == "git_commit":
+                continue
             if existing.get(key) != value:
                 raise SystemExit(
                     f"resume configuration mismatch for {key}: "
@@ -313,11 +328,13 @@ def main() -> int:
         failed = True
 
     archive = make_archive(out_dir)
-    print(f"Complete: {out_dir}")
-    print(f"Archive: {archive}")
     if failed:
+        print(f"Partial: {out_dir}")
+        print(f"Archive: {archive}")
         print("Some work failed; inspect logs and use --resume after fixing the cause.")
         return 1
+    print(f"Complete: {out_dir}")
+    print(f"Archive: {archive}")
     return 0
 
 
