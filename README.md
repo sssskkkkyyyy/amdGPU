@@ -4,6 +4,8 @@
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 
+TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 `TCC_REQ` / `TCC_BUSY`，见 [smoke test 分析](docs/tcc_counter_smoke_01_analysis.md)。当前下一批是单进程地址模式 sweep，先用计数器逆向步长/基址与 TCC 请求分布的关系；它不是攻击实验。
+
 ## MI210 TCC/L2 偏移争用筛查（tcc_probe_01）
 
 本批实验先检验一个 AMD 架构机制：两个独立进程在同一张 MI210 上运行时，探测者对 GPU 自有地址集合的延迟是否会受到受害者 TCC/L2 访问影响。代码扫描 32 个候选偏移（每档 256B），受害者在 64MiB 分配中按选定偏移和 8192B 步长访问 2048 个地址，探测者轮询全部 32 个偏移。32 路、256B 交错以及地址 hash 来自 CDNA2/ROCm 文档，但实际地址到通道的映射尚未确认，因此偏移编号只是候选值，不能称为 TCC channel ID。

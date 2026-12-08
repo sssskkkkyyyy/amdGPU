@@ -89,18 +89,29 @@
 
 ## 当前最值得做的下一步
 
-先做阶段 0：在服务器确认 ROCm profiler 是否列出并能实际采集 `TCC_REQ` 和 `TCC_BUSY`。仓库中的 `scripts/run_tcc_counter_smoke.sh` 会记录设备信息、计数器清单和兼容性检查，并用一个单进程合成读 kernel 做真实采集尝试。这里的 64 MiB 工作集和 3 次 kernel dispatch 只用于验证计数器路径，不用于推断地址映射或争用效果。
+阶段 0 已通过：`tcc_counter_smoke_01` 在 `fpga05` 的 MI210 / `gfx90a` 上以 ROCm 6.3.4 成功采集 `TCC_REQ` 和 `TCC_BUSY`，每个 kernel 的输出包含 32 个实例值。详见 [smoke test 分析](tcc_counter_smoke_01_analysis.md)。这确认了普通用户可用的计数器采集路径；全顺序访问结果近乎均匀，不是地址映射发现。
 
-在服务器仓库根目录执行：
+下一步运行 [单进程地址模式 sweep](../scripts/run_tcc_map_sweep.py)。实验固定每种模式的地址数量，只改变 128B–8KiB 步长和 0–1,920B 基址偏移；每个独立进程重新分配 256 MiB，再用 `TCC_REQ/TCC_BUSY` 观察 32 个实例值。Profiler JSON 不显式给每个值附实例编号，首轮分析会保留其序列 ordinal，并检查重复运行的稳定性。
+
+在服务器仓库根目录先核对计划，再启动：
 
 ```bash
 git pull --ff-only
-bash scripts/run_tcc_counter_smoke.sh 0
+python3 scripts/run_tcc_map_sweep.py --plan-only
+nohup python3 -u scripts/run_tcc_map_sweep.py --device 0 \
+  --out results/tcc_map_sweep_01 \
+  > results/tcc_map_sweep_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_map_sweep_01.pid
 ```
 
-完成后把脚本打印的 `archive=...` 对应压缩包发回。如果 profile 阶段报错，也请保留并发送整个压缩包；其中 `available_pmc.txt`、`pmc_check.txt`、`profile.log`、`profile.exit` 和 profiler 输出用来判断是硬件不支持、计数器组合不兼容、权限受限，还是逐实例数据格式与预期不同。ROCm 文档说明，`rocprofv3-avail` 可列出硬件计数器并检查组合兼容性；计数器维度要用 JSON 输出检查逐实例值，单独使用文本/CSV 汇总不足以验证 32 路实例信息。
+查看进度和完成状态：
 
-计数器 smoke test 成功后，再设计短的单进程映射微基准；不继续运行全偏移盲扫。计数器若不可用，再评估替代观测手段，并把纯时延推断明确标为间接证据。
+```bash
+tail -n 30 results/tcc_map_sweep_01.console.log
+find results/tcc_map_sweep_01 -name complete.json -type f | wc -l
+```
+
+完成条件是日志出现 `Complete:`、完成标记数为 8，并生成 `results/tcc_map_sweep_01.tar.gz`。中断后确认旧进程已经退出，再用相同命令附加 `--resume` 续跑。结束后把压缩包发回；失败时也发送脚本生成的压缩包和控制台日志末尾。
 
 ## 资料来源
 
@@ -109,5 +120,6 @@ bash scripts/run_tcc_counter_smoke.sh 0
 - AMD ROCm Omniperf，[L2 cache (TCC)](https://rocm.docs.amd.com/projects/omniperf/en/docs-6.2.1/conceptual/l2-cache.html)：MI2xx 32 个 TCC 通道、256B 地址交错、hash 路由及共享关系。
 - AMD ROCm，[MI200 性能计数器](https://rocm.docs.amd.com/en/docs-6.0.0/conceptual/gpu-arch/mi200-performance-counters.html)：TCC 逐实例请求、busy、命中和未命中计数器。
 - AMD ROCm，[rocprofv3 与 rocprofv3-avail 文档](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-rocprofv3-avail.html)：检查可用硬件计数器、计数器组合及逐实例 JSON 输出。
+- AMD ROCm，[rocprofv3 counter collection](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/docs-6.3.3/how-to/using-rocprofv3.html)：ROCm 6.3.x JSON 计数器集合格式。
 - AMD，[MI200 CDNA2 ISA 参考](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/instinct-mi200-cdna2-instruction-set-architecture.pdf)：LDS bank 结构与 CDNA2 指令信息。
 - AMD ROCm，[ROCr Agent 信息 API](https://rocm.docs.amd.com/projects/ROCR-Runtime/en/docs-6.3.2/api-reference/api.html)：查询 SDMA 引擎信息的接口。

@@ -59,6 +59,11 @@ if [[ -x "$ROCPROFV3_AVAIL" ]]; then
   "$ROCPROFV3_AVAIL" pmc-check -d "$DEVICE" TCC_REQ TCC_BUSY \
     > "$OUT/pmc_check.txt" 2>&1
   echo "$?" > "$OUT/pmc_check.exit"
+elif [[ -x "$ROCPROFV3" ]]; then
+  "$ROCPROFV3" --list-avail > "$OUT/available_pmc.txt" 2>&1
+  echo "$?" > "$OUT/available_pmc.exit"
+  echo "rocprofv3-avail not installed; compatibility is checked by the actual --pmc profile below." \
+    > "$OUT/pmc_check.txt"
 else
   echo "missing executable: $ROCPROFV3_AVAIL" > "$OUT/available_pmc.txt"
   echo "missing executable" > "$OUT/pmc_check.txt"
