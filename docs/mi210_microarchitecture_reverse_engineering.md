@@ -89,7 +89,18 @@
 
 ## 当前最值得做的下一步
 
-先做阶段 0：在服务器确认 ROCm profiler 版本和 32 个 TCC 实例计数器能否采集。随后设计一个短的单进程微基准作为阶段 1/2 的校准试验；不再运行新的全偏移盲扫。计数器若可用，就用它建立地址模式到 TCC 实例的对应关系；若不可用，再评估是否有合理的替代观测手段，不把间接时延峰值称作结构逆向结果。
+先做阶段 0：在服务器确认 ROCm profiler 是否列出并能实际采集 `TCC_REQ` 和 `TCC_BUSY`。仓库中的 `scripts/run_tcc_counter_smoke.sh` 会记录设备信息、计数器清单和兼容性检查，并用一个单进程合成读 kernel 做真实采集尝试。这里的 64 MiB 工作集和 3 次 kernel dispatch 只用于验证计数器路径，不用于推断地址映射或争用效果。
+
+在服务器仓库根目录执行：
+
+```bash
+git pull --ff-only
+bash scripts/run_tcc_counter_smoke.sh 0
+```
+
+完成后把脚本打印的 `archive=...` 对应压缩包发回。如果 profile 阶段报错，也请保留并发送整个压缩包；其中 `available_pmc.txt`、`pmc_check.txt`、`profile.log`、`profile.exit` 和 profiler 输出用来判断是硬件不支持、计数器组合不兼容、权限受限，还是逐实例数据格式与预期不同。ROCm 文档说明，`rocprofv3-avail` 可列出硬件计数器并检查组合兼容性；计数器维度要用 JSON 输出检查逐实例值，单独使用文本/CSV 汇总不足以验证 32 路实例信息。
+
+计数器 smoke test 成功后，再设计短的单进程映射微基准；不继续运行全偏移盲扫。计数器若不可用，再评估替代观测手段，并把纯时延推断明确标为间接证据。
 
 ## 资料来源
 
@@ -97,5 +108,6 @@
 - AMD ROCm，[GPU 架构硬件规格](https://rocm.docs.amd.com/en/latest/reference/gpu-specs.html)：MI210 的 CU、wavefront、LDS、L1/L2 与寄存器规格。
 - AMD ROCm Omniperf，[L2 cache (TCC)](https://rocm.docs.amd.com/projects/omniperf/en/docs-6.2.1/conceptual/l2-cache.html)：MI2xx 32 个 TCC 通道、256B 地址交错、hash 路由及共享关系。
 - AMD ROCm，[MI200 性能计数器](https://rocm.docs.amd.com/en/docs-6.0.0/conceptual/gpu-arch/mi200-performance-counters.html)：TCC 逐实例请求、busy、命中和未命中计数器。
+- AMD ROCm，[rocprofv3 与 rocprofv3-avail 文档](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-rocprofv3-avail.html)：检查可用硬件计数器、计数器组合及逐实例 JSON 输出。
 - AMD，[MI200 CDNA2 ISA 参考](https://www.amd.com/content/dam/amd/en/documents/instinct-tech-docs/instruction-set-architectures/instinct-mi200-cdna2-instruction-set-architecture.pdf)：LDS bank 结构与 CDNA2 指令信息。
 - AMD ROCm，[ROCr Agent 信息 API](https://rocm.docs.amd.com/projects/ROCR-Runtime/en/docs-6.3.2/api-reference/api.html)：查询 SDMA 引擎信息的接口。
