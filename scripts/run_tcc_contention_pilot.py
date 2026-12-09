@@ -589,7 +589,7 @@ def main() -> int:
 
     commit = git_commit(root)
     config = {
-        "experiment": "tcc_contention_pilot_01", "device": args.device,
+        "experiment": out_dir.name, "device": args.device,
         "runs": args.runs, "seed": args.seed,
         "allocation_bytes": ALLOCATION_BYTES,
         "counter_calibration": "TCC_READ/TCC_REQ/TCC_BUSY read-control vectors",

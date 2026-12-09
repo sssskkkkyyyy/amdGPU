@@ -4,7 +4,7 @@
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 
-TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值。`tcc_address_bits_03` 的完整 32-residue、8-run 数据显示，bit16–20 对 dominant ordinal 的条件变换可跨整 run 留出预测，并形成 32 态、两两可交换的变换组；但该映射只解释最大计数 ordinal，不能解释第二计数分量，也未与物理 TCC 编号对应。详见 [tcc_address_bits_03 分析](docs/tcc_address_bits_03_analysis.md)。当前没有证明真实 TCC 争用或 timing-only 信道。按“先尽快验证提案可行性”的研究目标，当前优先运行 [tcc_contention_pilot_01](docs/tcc_contention_pilot_01_protocol.md)：在同一经计数器核验的分配上比较预测同组/异组竞争，并加入 compute/sham 控制；成功后再做 private-allocation 复现和独立映射验证。
+TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值。`tcc_address_bits_03` 的完整 32-residue、8-run 数据显示，bit16–20 对 dominant ordinal 的条件变换可跨整 run 留出预测，并形成 32 态、两两可交换的变换组；但该映射只解释最大计数 ordinal，不能解释第二计数分量，也未与物理 TCC 编号对应。详见 [tcc_address_bits_03 分析](docs/tcc_address_bits_03_analysis.md)。`tcc_contention_pilot_02` 在 6/6 个 run 中成功校准目标组，同组与异组 active-minus-idle probe 延迟中位数分别为 33.26 ms 和 7.31 ms；该结果支持做一次反向 target-pair 验证，但仍是共享 HIP IPC allocation 的机制实验，不是私有内存隐蔽信道。详见 [pilot 02 分析](docs/tcc_contention_pilot_02_analysis.md)。
 
 ## 预测 TCC 组竞争 pilot（tcc_contention_pilot_01）
 
@@ -31,6 +31,8 @@ test -f results/tcc_contention_pilot_01.tar.gz && echo ARCHIVE_READY
 ```
 
 运行设计、分组门槛、完成判据与结果解释见 [pilot protocol](docs/tcc_contention_pilot_01_protocol.md)。
+
+pilot 02 已完成；观测到的 same-minus-different 延迟差在 6/6 个 run 中为正。逐 run 数据、计数器校准结果和地址映射稳定性分析见 [pilot 02 分析](docs/tcc_contention_pilot_02_analysis.md)。建议下一步交换 probe 的 target ordinal，确认信号跟随同组关系，而不是固定 ordinal 0 的特性。
 
 ## MI210 TCC/L2 偏移争用筛查（tcc_probe_01）
 
