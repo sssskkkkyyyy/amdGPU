@@ -496,6 +496,9 @@ def main() -> int:
     full_ordinal_maps = sum(
         row["one_to_one_if_full_32_patterns"] for row in coverage_rows
     )
+    all_ordinals_observed = sum(
+        row["unique_dominant_ordinals"] == 32 for row in coverage_rows
+    )
     allocation_dominant_match_fraction = (
         statistics.fmean(float(row["dominant_ordinal_match"]) for row in allocation_rows)
         if allocation_rows else float("nan")
@@ -534,7 +537,8 @@ def main() -> int:
         f"median cross-run ordinal cosine={median_cross_ordinal:.3f}",
         f"median cross-run sorted-profile L1={median_cross_sorted_l1:.4f}",
         f"pairwise dominant-ordinal repeat agreement fraction={dominant_repeat_agreement:.3f}",
-        f"full 32-pattern one-to-one ordinal maps={full_ordinal_maps}/{len(coverage_rows)}",
+        f"allocations with all 32 dominant ordinals observed={all_ordinals_observed}/{len(coverage_rows)}",
+        f"exact 32-pattern one-to-one ordinal maps={full_ordinal_maps}/{len(coverage_rows)}",
         f"allocation dominant-ordinal match fraction={allocation_dominant_match_fraction:.3f}",
         f"cross-run dominant-ordinal match fraction={cross_run_dominant_match_fraction:.3f}",
         "",

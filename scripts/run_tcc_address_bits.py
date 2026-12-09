@@ -18,31 +18,33 @@ import run_tcc_feasibility as common
 
 
 COUNTERS = common.COUNTERS
-RESIDUES = tuple(index * 1024 for index in range(8))
-FLIP_BITS = tuple(range(13, 21))
+DEFAULT_RESIDUE_STEP = 1024
+DEFAULT_RESIDUE_COUNT = 8
+DEFAULT_BITS = tuple(range(13, 21))
 REPEATS = 2
 ALLOCATIONS = 2
 ACTIVE_LANES = common.BLOCKS * common.THREADS
-OFFSETS = tuple(
-    sorted({residue for residue in RESIDUES}
-           | {residue + (1 << bit) for residue in RESIDUES for bit in FLIP_BITS})
-)
-PAIRS_PER_RUN = len(OFFSETS) * REPEATS * ALLOCATIONS
-DISPATCHES_PER_RUN = PAIRS_PER_RUN * 2
+
+
+def address_offsets(residues: tuple[int, ...], bits: tuple[int, ...]) -> tuple[int, ...]:
+    return tuple(sorted(
+        {residue for residue in residues}
+        | {residue + (1 << bit) for residue in residues for bit in bits}
+    ))
 
 
 def write_plan(path: Path, rows: list[dict]) -> None:
     common.write_plan(path, rows)
 
 
-def build_plan(run_number: int, seed: int) -> list[dict]:
+def build_plan(run_number: int, seed: int, offsets: tuple[int, ...]) -> list[dict]:
     import random
 
     rng = random.Random(seed + run_number * 7919)
     pairs = []
     pair_id = 0
     for buffer_id in range(ALLOCATIONS):
-        for offset in OFFSETS:
+        for offset in offsets:
             for repeat in range(1, REPEATS + 1):
                 pair_id += 1
                 conditions = ["read", "control"]
@@ -75,12 +77,32 @@ def main() -> int:
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--runs", type=int, default=4)
     parser.add_argument("--seed", type=int, default=20261212)
+    parser.add_argument("--residue-step", type=int, default=DEFAULT_RESIDUE_STEP)
+    parser.add_argument("--residue-count", type=int, default=DEFAULT_RESIDUE_COUNT)
+    parser.add_argument(
+        "--bits", default=','.join(map(str, DEFAULT_BITS)),
+        help="comma-separated address bits to flip (13..20), e.g. 13,20",
+    )
     parser.add_argument("--out", default="results/tcc_address_bits_01")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args()
     if args.device < 0 or args.runs < 2:
         parser.error("--device must be nonnegative and --runs must be at least 2")
+    if args.residue_step < 256 or args.residue_step % 256 or args.residue_count < 1:
+        parser.error("--residue-step must be a positive multiple of 256 and --residue-count positive")
+    try:
+        bits = tuple(int(item) for item in args.bits.split(',') if item.strip())
+    except ValueError:
+        parser.error("--bits must be a comma-separated list of integers")
+    if not bits or len(set(bits)) != len(bits) or any(bit < 13 or bit > 20 for bit in bits):
+        parser.error("--bits must contain unique bit positions from 13 through 20")
+    residues = tuple(index * args.residue_step for index in range(args.residue_count))
+    if residues[-1] >= 8192:
+        parser.error("baseline residues must stay below 8192 B to hold address bits 13..20 at zero")
+    offsets = address_offsets(residues, bits)
+    pairs_per_run = len(offsets) * REPEATS * ALLOCATIONS
+    dispatches_per_run = pairs_per_run * 2
 
     root = Path(__file__).resolve().parents[1]
     out_dir = Path(args.out).resolve()
@@ -94,13 +116,14 @@ def main() -> int:
     commit = common.git_commit(root) or "unknown"
     if args.plan_only:
         print(f"runs={args.runs}")
-        print(f"candidate_addresses_per_allocation={len(OFFSETS)}")
-        print(f"baseline_residues_bytes={','.join(map(str, RESIDUES))}")
-        print(f"flipped_address_bits={','.join(map(str, FLIP_BITS))}")
+        print(f"candidate_addresses_per_allocation={len(offsets)}")
+        print(f"baseline_residue_count={len(residues)} residue_step_bytes={args.residue_step}")
+        print(f"baseline_residues_bytes={','.join(map(str, residues))}")
+        print(f"flipped_address_bits={','.join(map(str, bits))}")
         print(f"repeats_per_address_allocation={REPEATS}")
-        print(f"paired_read_control_conditions_per_run={PAIRS_PER_RUN}")
-        print(f"profiled_dispatches_per_run={DISPATCHES_PER_RUN}")
-        print(f"total_profiled_dispatches={DISPATCHES_PER_RUN * args.runs}")
+        print(f"paired_read_control_conditions_per_run={pairs_per_run}")
+        print(f"profiled_dispatches_per_run={dispatches_per_run}")
+        print(f"total_profiled_dispatches={dispatches_per_run * args.runs}")
         print(f"all_lanes_load_same_address={ACTIVE_LANES}")
         print(f"allocations={ALLOCATIONS} allocation_bytes_each={common.ALLOCATION_BYTES}")
         print(f"profile_counters={','.join(COUNTERS)} git_commit={commit}")
@@ -124,12 +147,12 @@ def main() -> int:
         return 2
 
     config = {
-        "experiment": "tcc_address_bits_01",
+        "experiment": out_dir.name,
         "device": args.device,
         "runs": args.runs,
         "seed": args.seed,
         "strides_bytes": [0],
-        "base_offsets_bytes": list(OFFSETS),
+        "base_offsets_bytes": list(offsets),
         "address_count_per_pattern": ACTIVE_LANES,
         "unique_address_count_per_pattern": 1,
         "active_lanes_per_pattern": ACTIVE_LANES,
@@ -139,16 +162,17 @@ def main() -> int:
         "grid_blocks": common.BLOCKS,
         "threads_per_block": common.THREADS,
         "conditions": ["read", "control"],
-        "paired_conditions_per_run": PAIRS_PER_RUN,
-        "profiled_dispatches_per_run": DISPATCHES_PER_RUN,
+        "paired_conditions_per_run": pairs_per_run,
+        "profiled_dispatches_per_run": dispatches_per_run,
         "expected_read_delta_total": None,
         "profile_counters": list(COUNTERS),
-        "residues_bytes": list(RESIDUES),
-        "flipped_address_bits": list(FLIP_BITS),
+        "residues_bytes": list(residues),
+        "residue_step_bytes": args.residue_step,
+        "flipped_address_bits": list(bits),
         "analysis_description": (
             f"Each read dispatch sends {ACTIVE_LANES} lanes to one 32-bit address. "
-            "For each 1 KiB-spaced residue, compare the baseline offset with offsets "
-            "formed by flipping one address bit from 13 through 20. The scan uses "
+            f"For each {args.residue_step}-byte-spaced residue, compare the baseline offset "
+            f"with offsets formed by flipping address bits {','.join(map(str, bits))}. The scan uses "
             "two allocations per run and two randomized read/control repeats per "
             "candidate. It tests relative address-bit effects within an allocation; "
             "it does not assume profiler ordinals are physical TCC identifiers."
@@ -231,7 +255,7 @@ def main() -> int:
         attempt = common.next_attempt(run_dir)
         profile_dir = attempt / "profile"
         profile_dir.mkdir(parents=True)
-        rows = build_plan(run_number, args.seed)
+        rows = build_plan(run_number, args.seed, offsets)
         run_plan = attempt / "plan.csv"
         write_plan(run_plan, rows)
         command = [str(rocprofv3), "--pmc", ",".join(COUNTERS), "--output-format", "json",
