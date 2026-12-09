@@ -1,5 +1,7 @@
 # TCC map calibration 02
 
+本轮实验已完成；结果与解读见 [calibration 02 分析](tcc_map_calibration_02_analysis.md)。本文件保留实验协议和复现命令。
+
 ## 目的
 
 Calibration 01 已确认计数器采集可用，但不同 kernel 对象的 read/control 差值含有固定残差，部分逐实例差值为负，不能作为每个 TCC 的纯输入读取计数。因此 calibration 02 先修复基线：两个条件复用同一个 HIP kernel 对象，只由运行时参数决定是否加载输入。

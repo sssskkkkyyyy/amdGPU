@@ -345,18 +345,26 @@ def main() -> int:
         "Independent unit: complete run. The many launches within one run are paired conditions, not independent repetitions.",
         "This experiment does not demonstrate contention, a covert channel, or an attack.",
         "",
+        "The raw read vector includes fixed control-path activity. Read-control is therefore reported alongside raw read concentration; the positive-part delta effective count clips rare negative entries and is descriptive, not a literal channel count.",
         "Per stride: medians use complete runs as the independent unit. Absolute offset-effect L1 is primary; the normalized ratio grows mechanically when address_count shrinks and must not be compared alone.",
     ]
     vector_by_pattern: dict[tuple[int, int], dict[str, list[float]]] = defaultdict(dict)
+    delta_vector_by_pattern: dict[tuple[str, int, int], list[float]] = {}
     for row in effect_vector_rows:
         key = (row["stride_bytes"], row["base_offset_bytes"])
         vector = vector_by_pattern[key].setdefault(row["run_id"], [0.0] * 32)
         vector[row["dimension_instance_ordinal"]] = row["tcc_read_offset_minus_zero"]
+        delta_key = (row["run_id"], row["stride_bytes"], row["base_offset_bytes"])
+        delta_vector = delta_vector_by_pattern.setdefault(delta_key, [0.0] * 32)
+        delta_vector[row["dimension_instance_ordinal"]] = row["tcc_read_read_minus_control"]
 
     for stride in expected["strides_bytes"]:
         per_run = []
         per_run_l1 = []
         per_run_raw_effective = []
+        per_run_control_effective = []
+        per_run_delta_effective = []
+        per_run_negative_fraction = []
         per_run_residual = []
         for run_id in sorted(completed_runs):
             rows = [
@@ -389,19 +397,46 @@ def main() -> int:
                 per_run_raw_effective.append(
                     statistics.median(row["tcc_read_effective_instances"] for row in raw_rows)
                 )
-            zero_rows = [
+            control_rows = [
                 row
-                for row in effect_rows
+                for row in summary_rows
                 if row["run_id"] == run_id
                 and row["stride_bytes"] == stride
-                and row["base_offset_bytes"] == 0
-                and "tcc_read_read_minus_control_total" in row
+                and row["condition"] == "control"
             ]
-            if zero_rows:
-                per_run_residual.append(
-                    zero_rows[0]["tcc_read_read_minus_control_total"]
-                    - expected["fixed_address_span_bytes"] // stride
+            if control_rows:
+                per_run_control_effective.append(
+                    statistics.median(row["tcc_read_effective_instances"] for row in control_rows)
                 )
+            delta_vectors = [
+                delta_vector_by_pattern[(run_id, stride, offset)]
+                for offset in expected["base_offsets_bytes"]
+                if (run_id, stride, offset) in delta_vector_by_pattern
+            ]
+            if delta_vectors:
+                positive_effective = []
+                negative_count = 0
+                value_count = 0
+                run_residuals = []
+                for values in delta_vectors:
+                    positive = [max(value, 0.0) for value in values]
+                    positive_total = sum(positive)
+                    if positive_total:
+                        positive_effective.append(
+                            positive_total * positive_total
+                            / sum(value * value for value in positive)
+                        )
+                    negative_count += sum(value < 0 for value in values)
+                    value_count += len(values)
+                    run_residuals.append(
+                        sum(values) - expected["fixed_address_span_bytes"] // stride
+                    )
+                if positive_effective:
+                    per_run_delta_effective.append(statistics.median(positive_effective))
+                if value_count:
+                    per_run_negative_fraction.append(negative_count / value_count)
+                if run_residuals:
+                    per_run_residual.append(statistics.median(run_residuals))
         cosine_values = []
         for (candidate_stride, offset), by_run in vector_by_pattern.items():
             if candidate_stride != stride or offset == 0:
@@ -424,10 +459,28 @@ def main() -> int:
                 if per_run_raw_effective
                 else float("nan")
             )
+            median_control_effective = (
+                statistics.median(per_run_control_effective)
+                if per_run_control_effective
+                else float("nan")
+            )
+            median_delta_effective = (
+                statistics.median(per_run_delta_effective)
+                if per_run_delta_effective
+                else float("nan")
+            )
+            median_negative_fraction = (
+                statistics.median(per_run_negative_fraction)
+                if per_run_negative_fraction
+                else float("nan")
+            )
             median_residual = statistics.median(per_run_residual) if per_run_residual else float("nan")
             lines.append(
                 f"  stride={stride:5d}B count={expected['fixed_address_span_bytes'] // stride}: "
-                f"read_effective={median_raw_effective:.2f}/32 "
+                f"raw_read_eff={median_raw_effective:.2f}/32 "
+                f"control_eff={median_control_effective:.2f}/32 "
+                f"delta_positive_eff={median_delta_effective:.2f}/32 "
+                f"delta_negative={median_negative_fraction:.2%} "
                 f"offset_L1={median_l1:.1f} "
                 f"offset_L1/baseline_total={statistics.median(per_run):.5f} "
                 f"offset_vector_cosine={median_cosine:.3f} "

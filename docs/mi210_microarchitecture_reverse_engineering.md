@@ -1,6 +1,6 @@
 # MI210 微架构事实、未知项与逆向路线
 
-更新日期：2026-12-08
+更新日期：2026-12-10
 
 ## 研究判断
 
@@ -47,6 +47,8 @@
 
 因此当前证据支持“同卡活动可影响探测时延”，不支持“这些偏移对应特定 TCC 通道”或“已找到 TCC 隐蔽信道”。广泛影响也可能来自 CU 调度、整体 L2 带宽、HBM 流量、时钟变化等。详细结果见 [tcc_probe_01 分析](tcc_probe_01_analysis.md)。
 
+随后完成的 `tcc_map_calibration_02` 在 8 个独立 run 中采集 1,232 个 dispatch，并对 read/control 复用了同一个 kernel 对象。616 对中 612 对的 `TCC_READ` 总差精确匹配输入地址数，另外 4 对只差 −1 或 +2；校正后的输入差值分布有效实例数为 28.55–32/32。然而 base-offset 差值向量跨 run 余弦中位数为 0，且计数 JSON 不含每个值对应的硬件 TCC index。因此本轮改善了计数基线，但仍未发现稳定的地址选择性映射。详见 [calibration 02 分析](tcc_map_calibration_02_analysis.md)。
+
 ## 未知结构与待回答问题
 
 1. **TCC 地址映射：** 256B 交错之上实际 hash 哪些地址位？GPU 虚拟地址、分配基址或物理页映射是否会改变映射？不同分配、进程和运行之间是否稳定？
@@ -91,27 +93,7 @@
 
 阶段 0 已通过：`tcc_counter_smoke_01` 在 `fpga05` 的 MI210 / `gfx90a` 上以 ROCm 6.3.4 成功采集 `TCC_REQ` 和 `TCC_BUSY`，每个 kernel 的输出包含 32 个实例值。详见 [smoke test 分析](tcc_counter_smoke_01_analysis.md)。这确认了普通用户可用的计数器采集路径；全顺序访问结果近乎均匀，不是地址映射发现。
 
-下一步运行 [单进程地址模式 sweep](../scripts/run_tcc_map_sweep.py)。实验固定每种模式的地址数量，只改变 128B–8KiB 步长和 0–1,920B 基址偏移；每个独立进程重新分配 256 MiB，再用 `TCC_REQ/TCC_BUSY` 观察 32 个实例值。Profiler JSON 不显式给每个值附实例编号，首轮分析会保留其序列 ordinal，并检查重复运行的稳定性。
-
-在服务器仓库根目录先核对计划，再启动：
-
-```bash
-git pull --ff-only
-python3 scripts/run_tcc_map_sweep.py --plan-only
-nohup python3 -u scripts/run_tcc_map_sweep.py --device 0 \
-  --out results/tcc_map_sweep_01 \
-  > results/tcc_map_sweep_01.console.log 2>&1 < /dev/null &
-echo $! > results/tcc_map_sweep_01.pid
-```
-
-查看进度和完成状态：
-
-```bash
-tail -n 30 results/tcc_map_sweep_01.console.log
-find results/tcc_map_sweep_01 -name complete.json -type f | wc -l
-```
-
-完成条件是日志出现 `Complete:`、完成标记数为 8，并生成 `results/tcc_map_sweep_01.tar.gz`。中断后确认旧进程已经退出，再用相同命令附加 `--resume` 续跑。结束后把压缩包发回；失败时也发送脚本生成的压缩包和控制台日志末尾。
+接下来先不要重复大范围 stride/offset sweep，也不进入争用攻击。需要设计一个小型 ordinal/分配校准：在同一 allocation 中重复完全相同的稀疏地址模式，再只改变低位 offset；以此分辨计数器序列位置是否稳定、分布变化是否来自地址模式还是分配基址。若无法获得稳定的逐实例身份或稀疏模式分布，完整地址 hash 逆向可能超出当前用户态计数器可观测范围，应停止该目标或转回 DMA 传输支线。实验结果和详细止损标准见 [calibration 02 分析](tcc_map_calibration_02_analysis.md)。
 
 ## 资料来源
 
