@@ -49,6 +49,8 @@
 
 随后完成的 `tcc_map_calibration_02` 在 8 个独立 run 中采集 1,232 个 dispatch，并对 read/control 复用了同一个 kernel 对象。616 对中 612 对的 `TCC_READ` 总差精确匹配输入地址数，另外 4 对只差 −1 或 +2；校正后的输入差值分布有效实例数为 28.55–32/32。然而 base-offset 差值向量跨 run 余弦中位数为 0，且计数 JSON 不含每个值对应的硬件 TCC index。因此本轮改善了计数基线，但仍未发现稳定的地址选择性映射。详见 [calibration 02 分析](tcc_map_calibration_02_analysis.md)。
 
+`tcc_single_line_01` 随后用所有 lane 重复访问单地址作为正对照，获得了首个地址选择性结果：32 个相隔 256 B 的候选偏移，在 8/8 个 run×allocation 中覆盖 32 个不同的 dominant profiler ordinal；同一地址两次重复的 ordinal 配对一致率为 93.4%。但同一相对偏移跨同 run 的两个 allocation 仅 50% ordinal 一致，跨 run 仅 41.7%。因此现阶段可说“单地址 profile 对偏移敏感且 allocation 内一一覆盖”，不能说已恢复可复用 hash 或知道物理 TCC ID。完整分析见 [tcc_single_line_01](tcc_single_line_01_analysis.md)。
+
 ## 未知结构与待回答问题
 
 1. **TCC 地址映射：** 256B 交错之上实际 hash 哪些地址位？GPU 虚拟地址、分配基址或物理页映射是否会改变映射？不同分配、进程和运行之间是否稳定？
@@ -93,7 +95,7 @@
 
 阶段 0 已通过：`tcc_counter_smoke_01` 在 `fpga05` 的 MI210 / `gfx90a` 上以 ROCm 6.3.4 成功采集 `TCC_REQ` 和 `TCC_BUSY`，每个 kernel 的输出包含 32 个实例值。详见 [smoke test 分析](tcc_counter_smoke_01_analysis.md)。这确认了普通用户可用的计数器采集路径；全顺序访问结果近乎均匀，不是地址映射发现。
 
-可行性侦察 [tcc_feasibility_01](tcc_feasibility_01_analysis.md) 已完成：read/control 总量和 ordinal 重复性稳定，但 12 种聚合地址模式都近乎均匀，模式差异没有超过重复噪声。因此暂时没有可供双进程测试使用的地址映射。下一步做 [单地址正对照](tcc_single_line_01_protocol.md)：让所有线程读取同一个 cache line，检查逐实例计数是否能看到一个地址的路由，并扫描 32 个相隔 256 B 的候选地址。如果正对照仍不能产生集中且可重复的向量，就停止完整 hash 逆向主张，转回 DMA 传输支线。
+可行性侦察 [tcc_feasibility_01](tcc_feasibility_01_analysis.md) 的多地址聚合结果近乎均匀；但 [tcc_single_line_01](tcc_single_line_01_analysis.md) 的单地址正对照显示了 allocation 内的明显地址选择性。当前阶段不是再证明一次“能否观测”，而是解释同一相对偏移为何跨 allocation/run 漂移。下一步执行 [tcc_address_bits_01](tcc_address_bits_01_protocol.md)：在两个独立 allocation 中，以 8 个低位 residue 为基线，分别翻转虚拟地址 bit 13–20，比较同一 allocation 内 baseline 与 flipped 单地址的逐实例 profile。若部分位在独立 run 和两个 allocation 中呈一致影响，再预先选定组合做独立复现；若没有稳定高位规律，则把贡献限定在 allocation 内经验映射，或转回 SDMA/主机路径。即使通过，也先做映射复现，再进入双进程争用实验。
 
 ## 资料来源
 

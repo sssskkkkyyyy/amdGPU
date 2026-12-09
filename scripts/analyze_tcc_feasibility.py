@@ -8,7 +8,7 @@ import csv
 import json
 import math
 import statistics
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 
@@ -238,6 +238,22 @@ def main() -> int:
             for b in usable[i + 1 :]
             if (score := cosine(a, b)) is not None
         ]
+        dominant_ordinals = [
+            max(range(32), key=lambda ordinal: max(vector[ordinal], 0.0))
+            for vector in vectors
+            if any(value > 0 for value in vector)
+        ]
+        dominant_counts = Counter(dominant_ordinals)
+        dominant_ordinal = dominant_counts.most_common(1)[0][0] if dominant_counts else ""
+        dominant_pair_count = len(dominant_ordinals) * (len(dominant_ordinals) - 1) // 2
+        dominant_pairwise_agreement = (
+            sum(
+                left == right
+                for index, left in enumerate(dominant_ordinals)
+                for right in dominant_ordinals[index + 1 :]
+            ) / dominant_pair_count
+            if dominant_pair_count else float("nan")
+        )
         mean_vector = [statistics.fmean(v[ordinal] for v in vectors) for ordinal in range(32)]
         mean_profile = unit_profile(mean_vector)
         if mean_profile is not None:
@@ -268,6 +284,8 @@ def main() -> int:
                 "repeats_observed": len(vectors),
                 "median_repeat_cosine": repeat_cos_median,
                 "median_repeat_profile_L1": repeat_l1_median,
+                "dominant_ordinal": dominant_ordinal,
+                "dominant_ordinal_pairwise_repeat_agreement": dominant_pairwise_agreement,
                 "positive_delta_effective_instances": effective,
                 "positive_delta_max_share": max_share,
                 "negative_delta_fraction": negative_fraction,
@@ -279,7 +297,8 @@ def main() -> int:
         repeat_rows,
         [
             "run_id", "buffer_id", "stride_bytes", "base_offset_bytes", "repeats_observed",
-            "median_repeat_cosine", "median_repeat_profile_L1",
+            "median_repeat_cosine", "median_repeat_profile_L1", "dominant_ordinal",
+            "dominant_ordinal_pairwise_repeat_agreement",
             "positive_delta_effective_instances", "positive_delta_max_share",
             "negative_delta_fraction", "median_read_delta_total_residual",
         ],
@@ -346,6 +365,35 @@ def main() -> int:
          "right_stride_bytes", "right_offset_bytes", "profile_cosine", "profile_L1"],
     )
 
+    coverage_rows = []
+    for run_id in sorted(completed_runs):
+        for buffer_id in range(expected["allocations_per_run"]):
+            candidates = [
+                (key, profile) for key, profile in profiles.items()
+                if key[0] == run_id and key[1] == buffer_id
+            ]
+            dominant_ordinals = [
+                max(range(32), key=profile.__getitem__) for _, profile in candidates
+            ]
+            coverage_rows.append(
+                {
+                    "run_id": run_id,
+                    "buffer_id": buffer_id,
+                    "profiles_with_positive_delta": len(candidates),
+                    "unique_dominant_ordinals": len(set(dominant_ordinals)),
+                    "dominant_ordinal_coverage": len(set(dominant_ordinals)) / 32,
+                    "one_to_one_if_full_32_patterns": (
+                        len(candidates) == 32 and len(set(dominant_ordinals)) == 32
+                    ),
+                }
+            )
+    write_csv(
+        root / "ordinal_coverage.csv",
+        coverage_rows,
+        ["run_id", "buffer_id", "profiles_with_positive_delta", "unique_dominant_ordinals",
+         "dominant_ordinal_coverage", "one_to_one_if_full_32_patterns"],
+    )
+
     allocation_rows = []
     run_profile_rows = []
     for run_id in sorted(completed_runs):
@@ -355,6 +403,8 @@ def main() -> int:
                 right = profiles.get((run_id, 1, stride, offset))
                 if left is None or right is None:
                     continue
+                left_top = max(range(32), key=left.__getitem__)
+                right_top = max(range(32), key=right.__getitem__)
                 allocation_rows.append(
                     {
                         "run_id": run_id,
@@ -362,6 +412,9 @@ def main() -> int:
                         "base_offset_bytes": offset,
                         "allocation_profile_cosine": cosine(left, right),
                         "allocation_profile_L1": l1(left, right),
+                        "left_dominant_ordinal": left_top,
+                        "right_dominant_ordinal": right_top,
+                        "dominant_ordinal_match": left_top == right_top,
                     }
                 )
     for buffer_id in range(expected["allocations_per_run"]):
@@ -376,6 +429,8 @@ def main() -> int:
                     for right_run, right in run_profiles[index + 1 :]:
                         sorted_left = sorted(left)
                         sorted_right = sorted(right)
+                        left_top = max(range(32), key=left.__getitem__)
+                        right_top = max(range(32), key=right.__getitem__)
                         run_profile_rows.append(
                             {
                                 "buffer_id": buffer_id,
@@ -386,19 +441,24 @@ def main() -> int:
                                 "ordinal_cosine": cosine(left, right),
                                 "profile_L1": l1(left, right),
                                 "sorted_profile_L1": l1(sorted_left, sorted_right),
+                                "left_dominant_ordinal": left_top,
+                                "right_dominant_ordinal": right_top,
+                                "dominant_ordinal_match": left_top == right_top,
                             }
                         )
     write_csv(
         root / "allocation_comparison.csv",
         allocation_rows,
         ["run_id", "stride_bytes", "base_offset_bytes", "allocation_profile_cosine",
-         "allocation_profile_L1"],
+         "allocation_profile_L1", "left_dominant_ordinal", "right_dominant_ordinal",
+         "dominant_ordinal_match"],
     )
     write_csv(
         root / "cross_run_comparison.csv",
         run_profile_rows,
         ["buffer_id", "stride_bytes", "base_offset_bytes", "left_run", "right_run",
-         "ordinal_cosine", "profile_L1", "sorted_profile_L1"],
+         "ordinal_cosine", "profile_L1", "sorted_profile_L1", "left_dominant_ordinal",
+         "right_dominant_ordinal", "dominant_ordinal_match"],
     )
 
     median_repeat_cos = median_or_nan(
@@ -424,6 +484,25 @@ def main() -> int:
     )
     median_cross_sorted_l1 = median_or_nan(
         [row["sorted_profile_L1"] for row in run_profile_rows]
+    )
+    dominant_repeat_agreements = [
+        row["dominant_ordinal_pairwise_repeat_agreement"] for row in repeat_rows
+        if not math.isnan(row["dominant_ordinal_pairwise_repeat_agreement"])
+    ]
+    dominant_repeat_agreement = (
+        statistics.fmean(dominant_repeat_agreements)
+        if dominant_repeat_agreements else float("nan")
+    )
+    full_ordinal_maps = sum(
+        row["one_to_one_if_full_32_patterns"] for row in coverage_rows
+    )
+    allocation_dominant_match_fraction = (
+        statistics.fmean(float(row["dominant_ordinal_match"]) for row in allocation_rows)
+        if allocation_rows else float("nan")
+    )
+    cross_run_dominant_match_fraction = (
+        statistics.fmean(float(row["dominant_ordinal_match"]) for row in run_profile_rows)
+        if run_profile_rows else float("nan")
     )
     expected_profile_count = (
         expected["runs"]
@@ -454,6 +533,10 @@ def main() -> int:
         f"median same-run allocation-to-allocation profile L1={median_alloc_l1:.4f}",
         f"median cross-run ordinal cosine={median_cross_ordinal:.3f}",
         f"median cross-run sorted-profile L1={median_cross_sorted_l1:.4f}",
+        f"pairwise dominant-ordinal repeat agreement fraction={dominant_repeat_agreement:.3f}",
+        f"full 32-pattern one-to-one ordinal maps={full_ordinal_maps}/{len(coverage_rows)}",
+        f"allocation dominant-ordinal match fraction={allocation_dominant_match_fraction:.3f}",
+        f"cross-run dominant-ordinal match fraction={cross_run_dominant_match_fraction:.3f}",
         "",
         "Interpretation guide:",
         "- Repeated vectors must be stable within one allocation before ordinal-level mapping is interpretable.",
@@ -469,6 +552,7 @@ def main() -> int:
     print(root / "repeatability_summary.csv")
     print(root / "pattern_separation.csv")
     print(root / "pattern_pair_distances.csv")
+    print(root / "ordinal_coverage.csv")
     print(root / "allocation_comparison.csv")
     print(root / "cross_run_comparison.csv")
     return 1 if warnings else 0

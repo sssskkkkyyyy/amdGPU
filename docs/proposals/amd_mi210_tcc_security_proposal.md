@@ -29,9 +29,10 @@ MI210 是单 GCD 的 PCIe 卡，104 个 CU、64 GiB HBM2e；本服务器有 4 �
 | `tcc_map_calibration_01` | 8 个独立 run、1,232 个 dispatch；三个计数器预检均返回 32 个值。`TCC_REQ−TCC_READ` 固定多 256，匹配输出 partial 写活动；read/control 总差通常多约 56，且高 stride 的实例差值出现负数，跨 run offset 向量方向不稳定。 | 采集可靠，但旧的两个 kernel 控制设计不够匹配；**没有找到稳定 TCC 映射**。下一批须先修正基线。 |
 | `tcc_map_calibration_02` | 8 个独立 run、1,232 个 dispatch；同一 kernel 的 read-control 总差在 616 对中有 612 对精确等于预期地址数，其余误差仅 −1 或 +2。校正后的输入读向量有效实例数从 32.00/32 降至 28.55/32；offset 向量跨 run 余弦中位数为 0。 | **校准基线明显改善，但未发现稳定 offset 选择性或地址 hash**。control 的固定活动本身集中在约 3.92/32 个有效实例，解释了旧版 raw read 向量看起来偏斜。详见 [calibration 02 分析](../tcc_map_calibration_02_analysis.md)。 |
 | `tcc_feasibility_01` | 4 个独立 run、576 个 dispatch；固定 4,096 次读取，在两个 allocation 中重复。read-control 总差每组精确为 4,096；重复向量余弦中位数 0.988，跨 run ordinal 余弦 0.996。 | **观测链路和 ordinal 重复性通过；地址路由选择性未通过**。模式间 profile L1 中位数 0.0547，与重复噪声相同；有效实例数 31.71–31.96/32。详见 [分析](../tcc_feasibility_01_analysis.md)。 |
+| `tcc_single_line_01` | 4 个独立 run、1,024 个 dispatch。每个 dispatch 让 65,536 个 lane 广播读取同一地址；同一 allocation 的 32 个 256 B 候选偏移在 8/8 个 allocation 中得到 32 个不同的主导 profiler ordinal。两次重复的主导 ordinal 配对一致率 239/256（93.4%）。 | **单地址级逐实例选择性初步通过**，说明此前聚合工作集把信号平均掉可能是失败原因。但相同相对偏移跨两个 allocation 仅 50% ordinal 一致、跨 run 仅 41.7%；ordinal 仍不是已验证的物理 TCC ID。没有证明 hash、争用或信道。详见[分析](../tcc_single_line_01_analysis.md)。 |
 | 传输信道支线：`granularity_rate_sweep_01` | 已有提案记录：同组跨 GPU、合作式 H2D 粒度编码在 8 bit/s 测试档 8 个独立测试 run 为零 BER；10 bit/s 误码约 18%，跨组与 sham 接近随机。 | 证明这台机器上存在可测的传输时序信号，但它是主动编码的传输信道，**不证明 TCC 映射、TCC 争用或非合作 victim 泄漏**，也不足以单独回应“只是迁移 NVIDIA”。 |
 
-因此，当前最扎实的正面结果是“MI210 的 TCC 计数器可访问”及“同 kernel read/control 可以基本校准总请求量”；当前没有任何结果证明 MI210 TCC hash 已被逆向，或 TCC 选择性争用已形成攻击。
+因此，当前最扎实的正面结果已从“计数器可访问”推进到“单地址的相对逐实例 profile 随 256 B 偏移改变，并在每个 allocation 内呈一一覆盖”。它仍未证明 ordinal 等于物理 TCC ID、已恢复 hash、跨 allocation 可预测映射，或 TCC 选择性争用/攻击成立。
 
 ## 方法与阶段门
 
@@ -43,9 +44,9 @@ Calibration 02 已让 read 与 control 共用同一个 `tcc_cal_probe` kernel �
 
 ### 阶段 2：窄化并检验地址路由假设
 
-可行性侦察 01 已确认基线及 ordinal 稳定，但 4,096 地址聚合后的 12 种模式都近乎均匀，模式差异没有超过重复噪声。下一步先运行 [tcc_single_line_01](../tcc_single_line_01_protocol.md)，用大量线程重复读取同一个地址作为正对照，检验 per-instance 计数是否能显示单地址路由；如果通过，再围绕 AMD 文档给出的 256 B interleave 线索扩展少量位翻转/stride 模式。地址 offset 是 GPU 虚拟地址；若无法控制或观测物理页映射，报告中明确限定映射适用范围。
+可行性侦察 01 的聚合模式未能显示选择性；随后 [tcc_single_line_01](../tcc_single_line_01_analysis.md) 证实单地址 profile 在 allocation 内对偏移高度可区分，但相同偏移的 ordinal 跨 allocation 不稳定。因此阶段 2 进入高位影响扫描：[tcc_address_bits_01](../tcc_address_bits_01_protocol.md) 固定 8 个低位 residue，在同一 allocation 内逐一翻转 bit 13–20，并用 2 个 allocation、2 次重复和 4 个完整 run 检查各位对 dominant ordinal 与 profile 距离的影响。地址仍是 GPU 虚拟地址；页面放置和 profiler ordinal 语义必须作为解释限制。
 
-**通过条件：** 至少得到一组可稳定区分的经验地址模式，并确认计数值序列顺序可重复。若只有总请求量变化、没有逐实例/模式选择性，就不声称恢复 channel hash。
+**通过条件：** 找到至少一个高位翻转，在同一 run 的两个 allocation 及独立 run 中都稳定改变逐实例 profile；再用新的独立运行复现预先选定的 bit/residue 组合。当前结果说明可以观察到地址相关 ordinal 模式，但绝对映射能否跨 allocation 预测仍待验证。即使该扫描通过，也只得到经验映射关系，不等于恢复完整 channel hash。
 
 ### 阶段 3：跨进程选择性争用
 
@@ -76,17 +77,18 @@ GPU 共享缓存、地址映射和信道并非新概念：早期工作已在 NVI
 | 项目 | 判断 | 依据/应对 |
 |---|---|---|
 | 平台与观测工具 | **高** | 4× MI210 可用；`rocprofv3` 已成功采集 32 个 TCC 实例值，calibration 02 的 1,232 个 dispatch 全部完成。 |
-| 可重复恢复地址路由 | **偏低，最大科学不确定性** | feasibility 01 确认 counter 及 ordinal 稳定，但聚合地址模式没有选择性。下一步用单地址正对照直接检查路由可观测性；若正对照也失败，暂停 TCC hash 主线。 |
+| 单地址路由可观测性 | **初步正面** | single_line 01 的 8/8 allocations 都有 32/32 dominant-ordinal 覆盖，重复配对一致率 93.4%；但相同偏移跨 allocation 只 50% 一致。下一步查高位翻转效应，仍需独立确认。 |
+| 跨 allocation 预测与 hash 恢复 | **偏低，最大科学不确定性** | 地址映射随 allocation/run 变化；可能涉及地址高位、页放置或 ordinal 解释。address_bits 01 只做有限位扫描，不能保证成功恢复完整 hash。 |
 | 选择性争用和攻击转化 | **中/条件性** | 已有同卡/传输时序可测经验，但 TCC 因果尚未建立；必须用“映射预测重叠 vs 分离”及负对照区分全局带宽、CU、HBM 和时钟因素。 |
 | 论文新意 | **有潜力，尚未兑现** | AMD 架构差异本身不是贡献；必须得到 MI210 特定路由证据及其安全含义。最终文献核对前不做优先权断言。 |
 
 ### 最大风险及止损
 
-最关键风险是当前聚合地址模式没有显示选择性，且 GPU 物理页映射不可控。feasibility 01 已排除 ordinal 完全漂移和 read/control 基线不稳定，但没有恢复地址映射。现在用 [单地址正对照](../tcc_single_line_01_protocol.md) 做最后一轮直接可观察性检查；若无法区分单地址路由，就停止完整 hash 逆向目标，回到已有 DMA 支线，而不把当前数据包装成 TCC 攻击。
+最关键风险是 ordinal 是否能对应稳定的物理路由，以及地址高位/页放置能否解释跨 allocation 漂移。single_line 01 已解决“是否能看到单地址差异”这一阶段门，但没有恢复 hash。下一步先执行 [address_bits_01](../tcc_address_bits_01_protocol.md)；如果高位效应无法跨 allocation/run 重复，就停止追求可预测的完整 hash，评估是否转向可重复的 allocation 内映射或回到 DMA 支线，不把当前结果包装成 TCC 攻击。
 
 ## 当前汇报可用的结论
 
-> 我们已经确认 MI210 的逐实例 TCC 计数器和 read/control 校准可用，实例序列在重复实验中也相当稳定。但固定 4,096 个地址的多种 stride/offset 模式仍近乎均匀，没有找到地址选择性，也没有做出 TCC 信道。提案的核心假设还未成立；下一步先用“所有线程读取同一个地址”的正对照，直接检查单地址路由能否从计数器中分辨。如果这个正对照仍不可见，就停止 TCC hash 逆向主线，回到 DMA/主机传输方向。现在的平台和计数器采集可行，映射恢复与安全影响仍未证实。
+> 我们已经确认 MI210 上可采集 32 个 TCC 逐实例计数器。最初的多地址聚合扫描没有选择性；单地址正对照则在 8/8 个 allocation 中观察到 32 个候选偏移各自对应不同的主导 profiler ordinal，两次重复配对一致率为 93.4%。这让“地址相关路由可观测”有了初步正面证据，但相同偏移跨 allocation 只有 50% ordinal 一致，跨 run 为 41.7%，所以我们还没有恢复可泛化的 TCC hash，更没有做出 TCC 争用信道。下一步在同一分配内翻转 bit 13–20，查明高位地址对 profile 的影响，再用独立运行确认；计数器 ordinal 与物理 TCC 身份、页面映射之间的关系仍需谨慎解释。
 
 ## 参考资料
 

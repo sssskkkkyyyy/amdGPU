@@ -4,7 +4,7 @@
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 
-TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值，见 [smoke test 分析](docs/tcc_counter_smoke_01_analysis.md)。[tcc_feasibility_01](docs/tcc_feasibility_01_analysis.md) 确认 read/control 基线和 ordinal 稳定，但聚合地址模式未显示高于重复噪声的路由差异。下一步是 [tcc_single_line_01 单地址正对照](docs/tcc_single_line_01_protocol.md)，仍不启动争用攻击。
+TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值，见 [smoke test 分析](docs/tcc_counter_smoke_01_analysis.md)。`tcc_single_line_01` 给出了初步正结果：同一分配内，32 个相隔 256 B 的单地址模式映射到 32 个不同的主导 profiler ordinal，8/8 个 allocation 均复现；两次重复的主导 ordinal 实际配对一致率为 93.4%。但跨 allocation 的相对映射一致率只有 50%，所以还不能将 ordinal 当作稳定物理 TCC ID，也没有证明争用或信道。下一步是 [tcc_address_bits_01 高地址位扫描](docs/tcc_address_bits_01_protocol.md)，在同一 allocation 内翻转 bit 13–20。
 
 ## MI210 TCC/L2 偏移争用筛查（tcc_probe_01）
 

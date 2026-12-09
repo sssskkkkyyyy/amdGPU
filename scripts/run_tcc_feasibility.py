@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import argparse
 import csv
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Allow local --plan-only inspection on Windows.
+    fcntl = None
 import hashlib
 import json
 import os
@@ -286,6 +289,9 @@ def main() -> int:
         return 2
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    if fcntl is None:
+        print("campaign execution requires POSIX file locking; run on Linux", file=sys.stderr)
+        return 2
     lock_file = (out_dir / ".run.lock").open("a", encoding="utf-8")
     try:
         fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
