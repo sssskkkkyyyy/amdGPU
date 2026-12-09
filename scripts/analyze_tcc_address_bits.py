@@ -189,7 +189,7 @@ def main() -> int:
         "Ordinal values are profiler instance ordinals; this analysis measures relative changes and does not identify a physical TCC number or recover the hash function.",
         f"TCC_READ and TCC_REQ read-control delta vectors are identical across all rows: {read_req_equal} (therefore they are not independent corroboration in this dataset).",
         "",
-        "Per-bit results (run-level fractions are descriptive; only four independent runs are planned):",
+        f"Per-bit results (run-level fractions are descriptive; {plan['runs']} independent runs are planned):",
     ]
     for bit in bits:
         rows = [row for row in run_rows if int(row["bit"]) == bit]
@@ -206,6 +206,12 @@ def main() -> int:
                           if not math.isnan(float(row["dominant_ordinal_xor4_fraction"]))]
         disjoint_fractions = [float(row["profile_disjoint_fraction"]) for row in rows
                               if not math.isnan(float(row["profile_disjoint_fraction"]))]
+        modal_xor_fractions = [float(row["modal_ordinal_xor_fraction"]) for row in rows
+                               if not math.isnan(float(row["modal_ordinal_xor_fraction"]))]
+        modal_xors_by_run = ",".join(
+            f"{row['run_id']}:{row['modal_ordinal_xor']}" for row in rows
+            if row["modal_ordinal_xor"] != ""
+        )
         read_total_medians = [float(row["median_tcc_read_total_flip_minus_baseline"])
                               for row in rows
                               if not math.isnan(float(row["median_tcc_read_total_flip_minus_baseline"]))]
@@ -221,6 +227,8 @@ def main() -> int:
                 "min_run_change_fraction": min(fractions) if fractions else float("nan"),
                 "max_run_change_fraction": max(fractions) if fractions else float("nan"),
                 "mean_run_xor4_fraction": statistics.fmean(xor4_fractions) if xor4_fractions else float("nan"),
+                "mean_run_modal_xor_fraction": statistics.fmean(modal_xor_fractions) if modal_xor_fractions else float("nan"),
+                "run_modal_ordinal_xors": modal_xors_by_run,
                 "mean_run_profile_disjoint_fraction": statistics.fmean(disjoint_fractions) if disjoint_fractions else float("nan"),
                 "median_run_tcc_read_total_flip_minus_baseline": median(read_total_medians),
                 "min_tcc_read_total_flip_minus_baseline": min(all_total_diffs) if all_total_diffs else float("nan"),
@@ -241,6 +249,8 @@ def main() -> int:
             f"run_range=[{min(fractions):.3f},{max(fractions):.3f}] "
             f"changed={changed_count}/{valid} xor4={xor4_count}/{valid} "
             f"mean_run_xor4={summary_rows[-1]['mean_run_xor4_fraction']:.3f} "
+            f"modal_xors={modal_xors_by_run} "
+            f"mean_run_modal_xor_share={summary_rows[-1]['mean_run_modal_xor_fraction']:.3f} "
             f"disjoint={disjoint_count}/{valid} "
             f"median_profile_L1={summary_rows[-1]['median_run_profile_L1']:.3f} "
             f"median_profile_cosine={summary_rows[-1]['median_run_profile_cosine']:.3f} "
@@ -283,6 +293,7 @@ def main() -> int:
         ["bit", "complete_runs", "valid_nested_pairs", "nested_pairs_with_ordinal_change",
          "nested_pairs_with_xor4", "nested_pairs_with_disjoint_profile", "mean_run_change_fraction",
          "min_run_change_fraction", "max_run_change_fraction", "mean_run_xor4_fraction",
+         "mean_run_modal_xor_fraction", "run_modal_ordinal_xors",
          "mean_run_profile_disjoint_fraction", "median_run_tcc_read_total_flip_minus_baseline",
          "min_tcc_read_total_flip_minus_baseline", "max_tcc_read_total_flip_minus_baseline",
          "median_run_profile_L1", "median_run_profile_cosine"],

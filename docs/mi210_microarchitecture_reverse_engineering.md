@@ -53,6 +53,8 @@
 
 高位扫描 [tcc_address_bits_01](tcc_address_bits_01_analysis.md) 把这条线推进了一步：在 4 个完整 run、两个 2 MiB 对齐 allocation 中，单独翻转 bit 16–20 都使 dominant ordinal 在所有或几乎所有嵌套配对中改变，bit 13–15 的变化则接近重复噪声。bit 20 的 128 个嵌套比较全部改变 dominant ordinal，其中 121 个符合 XOR4；总 `TCC_READ` 差值中位数为 0、范围 −2 到 +2。`TCC_REQ` 差值与 `TCC_READ` 完全相同，不能算独立佐证。数据支持“高地址位改变逐实例 counter profile”的经验观察，但 run 独立单位只有 4，且 profiler ordinal 与物理 TCC ID / GPU 物理页映射尚未关联。
 
+独立确认 [tcc_address_bits_02](tcc_address_bits_02_analysis.md) 使用 8 个新 run 和全部 32 个 256 B residue 复现了 bit20：1,024/1,024 个嵌套配对改变 dominant ordinal，955/1,024 呈 XOR4，8 个 run 的 XOR4 比例为 87.5%–96.1%；翻位前后总 `TCC_READ` 差值仍仅在 −2 到 +2 之间。bit13 负对照只有 61/1,024 改变，profile 距离接近重复噪声。故当前已有可重复的 **bit20 相对 ordinal 变换**，但绝对 ordinal 跨 allocation/run 并非完全稳定，不能把它直接称为物理 TCC hash。
+
 ## 未知结构与待回答问题
 
 1. **TCC 地址映射：** 256B 交错之上实际 hash 哪些地址位？GPU 虚拟地址、分配基址或物理页映射是否会改变映射？不同分配、进程和运行之间是否稳定？
@@ -97,7 +99,7 @@
 
 阶段 0 已通过：`tcc_counter_smoke_01` 在 `fpga05` 的 MI210 / `gfx90a` 上以 ROCm 6.3.4 成功采集 `TCC_REQ` 和 `TCC_BUSY`，每个 kernel 的输出包含 32 个实例值。详见 [smoke test 分析](tcc_counter_smoke_01_analysis.md)。这确认了普通用户可用的计数器采集路径；全顺序访问结果近乎均匀，不是地址映射发现。
 
-可行性侦察 [tcc_feasibility_01](tcc_feasibility_01_analysis.md) 的多地址聚合结果近乎均匀；单地址与高位扫描随后显示了 allocation 内地址敏感 profile，并把 bit 20 的 ordinal XOR4 列为候选规律。下一步做 [tcc_address_bits_02](tcc_address_bits_02_protocol.md)：用 8 个新独立 run，以完整 32 个 256 B residue 复现 bit 20，并用 bit 13 作负对照。若 bit20/XOR4 关系在新 run 和两个 allocation 中都复现，再核验 ordinal 到硬件 TCC 实例的对应关系，并进入预先选定地址对的双进程争用实验；若映射不稳定，就不把该 profile 关系解释为 hash。
+可行性侦察 [tcc_feasibility_01](tcc_feasibility_01_analysis.md) 的多地址聚合结果近乎均匀；单地址和高位扫描后来显示了 allocation 内地址敏感 profile。bit20 的 XOR4 相对变换已在 [tcc_address_bits_02](tcc_address_bits_02_analysis.md) 中独立复现。下一步执行 [tcc_address_bits_03](tcc_address_bits_03_protocol.md)，用完整 32 个 residue 和 8 个新 run 补齐 bit16–19，并保留 bit20 正对照、bit13 负对照。若这些位也有跨 residue/run 可预测的 ordinal 变换，再用计数器 profile 预选“重叠/分离”地址对做跨进程争用验证；目前尚不能把 ordinal 等同于物理 TCC ID，也没有信道结果。
 
 ## 资料来源
 

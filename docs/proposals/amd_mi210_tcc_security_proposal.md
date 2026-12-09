@@ -31,9 +31,10 @@ MI210 是单 GCD 的 PCIe 卡，104 个 CU、64 GiB HBM2e；本服务器有 4 �
 | `tcc_feasibility_01` | 4 个独立 run、576 个 dispatch；固定 4,096 次读取，在两个 allocation 中重复。read-control 总差每组精确为 4,096；重复向量余弦中位数 0.988，跨 run ordinal 余弦 0.996。 | **观测链路和 ordinal 重复性通过；地址路由选择性未通过**。模式间 profile L1 中位数 0.0547，与重复噪声相同；有效实例数 31.71–31.96/32。详见 [分析](../tcc_feasibility_01_analysis.md)。 |
 | `tcc_single_line_01` | 4 个独立 run、1,024 个 dispatch。每个 dispatch 让 65,536 个 lane 广播读取同一地址；同一 allocation 的 32 个 256 B 候选偏移在 8/8 个 allocation 中得到 32 个不同的主导 profiler ordinal。两次重复的主导 ordinal 配对一致率 239/256（93.4%）。 | **单地址级逐实例选择性初步通过**，说明此前聚合工作集把信号平均掉可能是失败原因。但相同相对偏移跨两个 allocation 仅 50% ordinal 一致、跨 run 仅 41.7%；ordinal 仍不是已验证的物理 TCC ID。没有证明 hash、争用或信道。详见[分析](../tcc_single_line_01_analysis.md)。 |
 | `tcc_address_bits_01` | 4 个独立 run、2,304 个 dispatch；每 allocation 8 个 residue，分别翻 bit13–20。bit16–20 在 126–128/128 个嵌套配对中改变 dominant ordinal，profile L1 中位数均为 2.0；bit13–15 的差异与重复噪声相当。bit20 有 121/128 个配对呈 ordinal XOR4。翻位前后总 `TCC_READ` 差值中位数为 0、范围 −2 到 +2。 | **高位地址影响 counter profile 的强正面可行性证据**，但仅 4 个独立 run、8 个低位 residue，且 profiler ordinal 尚未映射到物理 TCC ID。`TCC_REQ` 与 `TCC_READ` 差值完全相同，不是独立佐证。需新 run、完整 32 个 residue 复现 XOR4。详见[分析](../tcc_address_bits_01_analysis.md)。 |
+| `tcc_address_bits_02` | 8 个新独立 run、6,144 个 dispatch、完整 32 个 residue；bit20 目标、bit13 负对照。bit20 在 1,024/1,024 个嵌套配对中改变 dominant ordinal，955/1,024 呈 XOR4，且每个 run 均复现；bit13 仅 61/1,024 改变、profile 距离接近重复噪声。翻位前后总 `TCC_READ` 差值范围 −2 到 +2。 | **bit20 的相对 ordinal 变换已独立复现**；这是 MI210 地址高位影响实例 profile 的强证据，但不是物理 hash 恢复。跨 allocation 的绝对 ordinal 仍非完全稳定。详见[分析](../tcc_address_bits_02_analysis.md)。 |
 | 传输信道支线：`granularity_rate_sweep_01` | 已有提案记录：同组跨 GPU、合作式 H2D 粒度编码在 8 bit/s 测试档 8 个独立测试 run 为零 BER；10 bit/s 误码约 18%，跨组与 sham 接近随机。 | 证明这台机器上存在可测的传输时序信号，但它是主动编码的传输信道，**不证明 TCC 映射、TCC 争用或非合作 victim 泄漏**，也不足以单独回应“只是迁移 NVIDIA”。 |
 
-因此，当前最扎实的正面结果已推进到“单地址 profile 对偏移敏感，且翻 bit 16–20 会在 allocation 内重排逐实例计数；bit20 在多数配对中呈 XOR4”。它仍未证明 ordinal 等于物理 TCC ID、已恢复可泛化 hash、跨 allocation 映射可预测，或 TCC 选择性争用/攻击成立。
+因此，当前最扎实的正面结果已推进到“单地址 profile 对偏移敏感，bit16–20 会在 allocation 内重排逐实例计数，且 bit20 的 XOR4 相对变换已在新 run 和完整 residue 范围复现”。它仍未证明 ordinal 等于物理 TCC ID、已恢复完整 hash、跨 allocation 的绝对映射可预测，或 TCC 选择性争用/攻击成立。
 
 ## 方法与阶段门
 
@@ -45,9 +46,9 @@ Calibration 02 已让 read 与 control 共用同一个 `tcc_cal_probe` kernel �
 
 ### 阶段 2：窄化并检验地址路由假设
 
-可行性侦察 01 的聚合模式未能显示选择性；[tcc_single_line_01](../tcc_single_line_01_analysis.md) 与 [tcc_address_bits_01](../tcc_address_bits_01_analysis.md) 随后观察到 allocation 内单地址 profile 随偏移及 bit16–20 明显变化，bit20 初步呈 ordinal XOR4。因此阶段 2 进入独立确认：[tcc_address_bits_02](../tcc_address_bits_02_protocol.md) 用 8 个新 run、完整 32 个 256 B residue 复现 bit20，并以 bit13 作负对照。地址是 GPU 虚拟地址；页面放置和 profiler ordinal 语义仍是解释限制。
+可行性侦察 01 的聚合模式未能显示选择性；[tcc_single_line_01](../tcc_single_line_01_analysis.md) 与 [tcc_address_bits_01](../tcc_address_bits_01_analysis.md) 观察到 allocation 内单地址 profile 随偏移及 bit16–20 明显变化。随后 [tcc_address_bits_02](../tcc_address_bits_02_analysis.md) 在 8 个新 run、完整 32 个 residue 中复现 bit20 的 XOR4 相对 ordinal 变换，并验证 bit13 负对照接近噪声。下一步按 [tcc_address_bits_03](../tcc_address_bits_03_protocol.md) 补齐 bit16–19 的完整 residue 映射；地址是 GPU 虚拟地址，页面放置和 profiler ordinal 语义仍是解释限制。
 
-**通过条件：** 在新的独立 run 和完整 residue 范围内复现 bit20 的 profile 重排/XOR4，而 bit13 负对照仍接近重复噪声；随后确认 ordinal 到硬件 TCC 实例的对应关系。当前结果支持地址高位影响 ordinal profile，但并未恢复完整 channel hash。
+**通过条件：** bit20 的 profile 重排/XOR4 已通过独立复现；下一门槛是 bit16–19 的完整 residue 变换能否跨 run 复现，再核验 ordinal 到硬件 TCC 实例的对应关系。即使都通过，也只得到经验映射模型，不等于恢复完整 channel hash。
 
 ### 阶段 3：跨进程选择性争用
 
@@ -78,8 +79,8 @@ GPU 共享缓存、地址映射和信道并非新概念：早期工作已在 NVI
 | 项目 | 判断 | 依据/应对 |
 |---|---|---|
 | 平台与观测工具 | **高** | 4× MI210 可用；`rocprofv3` 已成功采集 32 个 TCC 实例值，calibration 02 的 1,232 个 dispatch 全部完成。 |
-| 单地址及高位 profile 可观测性 | **强正面、待独立复现** | address_bits 01 中 bit16–20 在每个 run 几乎总会改变 dominant ordinal；bit20 的 121/128 配对呈 XOR4，总请求数近似不变。独立单位只有 4 个 run。 |
-| 跨 allocation 预测与 hash 恢复 | **尚未确定，最大科学不确定性** | 地址 profile 会随高位变化，但 ordinal 与物理 TCC ID、物理页放置的关系未知。下一步全 residue、新 run 复现；不能保证完整 hash 一定可恢复。 |
+| 单地址及 bit20 profile 规律 | **强正面，已独立复现** | address_bits 02 的 8 个独立 run 中，bit20 变化 1,024/1,024 配对的 dominant ordinal，955/1,024 呈 XOR4；bit13 对照近噪声。 |
+| bit16–19 映射与物理 hash 恢复 | **尚未确定，最大科学不确定性** | bit16–19 只在 address_bits 01 的稀疏 residue 中筛查过；ordinal 与物理 TCC ID、物理页放置的关系未知。下一步全 residue 扫描，再决定是否可建立泛化模型。 |
 | 选择性争用和攻击转化 | **中/条件性** | 已有同卡/传输时序可测经验，但 TCC 因果尚未建立；必须用“映射预测重叠 vs 分离”及负对照区分全局带宽、CU、HBM 和时钟因素。 |
 | 论文新意 | **有潜力，尚未兑现** | AMD 架构差异本身不是贡献；必须得到 MI210 特定路由证据及其安全含义。最终文献核对前不做优先权断言。 |
 
@@ -89,7 +90,7 @@ GPU 共享缓存、地址映射和信道并非新概念：早期工作已在 NVI
 
 ## 当前汇报可用的结论
 
-> 我们已经确认 MI210 上可采集 32 个 TCC 逐实例计数器。单地址扫描显示 allocation 内 profile 随 256 B 偏移变化；进一步的高位扫描显示，bit16–20 在每个 run 几乎总会改变 dominant ordinal，而 bit13–15 接近重复噪声。bit20 的 128 个嵌套配对全部改变 dominant ordinal，其中 121 个呈 XOR4，翻转前后总 `TCC_READ` 数基本不变。这是地址高位影响 MI210 逐实例 counter profile 的强正面结果，但独立单位仅 4 个 run，ordinal 尚未对应物理 TCC ID，也没有做出争用或信道。下一步用 8 个新 run、完整 32 个 residue 和 bit13 负对照确认 bit20/XOR4，再决定是否进入双进程争用验证。
+> 我们已经确认 MI210 上可采集 32 个 TCC 逐实例计数器。单地址扫描显示 allocation 内 profile 随偏移变化；高位扫描发现 bit16–20 会改变 profile。随后用 8 个新独立 run、完整 32 个 256 B residue 复现 bit20：1,024 个嵌套配对全部改变 dominant ordinal，其中 955 个呈 XOR4；bit13 负对照接近重复噪声，翻转前后总 `TCC_READ` 数基本不变。这是地址高位影响 MI210 实例 profile 的强正面结果，但 ordinal 尚未对应物理 TCC ID，也没有做出争用或信道。下一步补齐 bit16–19 的完整映射；若规律稳定，再进入预选地址对的双进程争用验证。
 
 ## 参考资料
 
