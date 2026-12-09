@@ -84,6 +84,10 @@ def main() -> int:
         help="comma-separated address bits to flip (13..20), e.g. 13,20",
     )
     parser.add_argument("--out", default="results/tcc_address_bits_01")
+    parser.add_argument(
+        "--reference-map", type=Path,
+        help="optional frozen ordinal map CSV passed to the address-bit analyzer",
+    )
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args()
@@ -106,6 +110,15 @@ def main() -> int:
 
     root = Path(__file__).resolve().parents[1]
     out_dir = Path(args.out).resolve()
+    reference_map = args.reference_map.resolve() if args.reference_map else None
+    if reference_map and not reference_map.is_file():
+        parser.error(f"reference map does not exist: {reference_map}")
+    reference_map_record = None
+    if reference_map:
+        try:
+            reference_map_record = str(reference_map.relative_to(root))
+        except ValueError:
+            reference_map_record = str(reference_map)
     if out_dir == root or root not in out_dir.parents:
         parser.error("--out must be a child directory of the repository")
     if out_dir.exists() and not args.resume and not args.plan_only:
@@ -127,6 +140,8 @@ def main() -> int:
         print(f"all_lanes_load_same_address={ACTIVE_LANES}")
         print(f"allocations={ALLOCATIONS} allocation_bytes_each={common.ALLOCATION_BYTES}")
         print(f"profile_counters={','.join(COUNTERS)} git_commit={commit}")
+        if reference_map:
+            print(f"frozen_reference_map={reference_map}")
         return 0
 
     if common.fcntl is None:
@@ -169,6 +184,8 @@ def main() -> int:
         "residues_bytes": list(residues),
         "residue_step_bytes": args.residue_step,
         "flipped_address_bits": list(bits),
+        "reference_map": reference_map_record,
+        "reference_map_sha256": common.sha256(reference_map) if reference_map else None,
         "analysis_description": (
             f"Each read dispatch sends {ACTIVE_LANES} lanes to one 32-bit address. "
             f"For each {args.residue_step}-byte-spaced residue, compare the baseline offset "
@@ -310,8 +327,14 @@ def main() -> int:
     )
     failed = failed or analysis.returncode != 0
     if analysis.returncode == 0:
+        bit_analysis_command = [
+            sys.executable, str(root / "scripts" / "analyze_tcc_address_bits.py"),
+            str(out_dir),
+        ]
+        if reference_map:
+            bit_analysis_command.extend(["--reference-map", str(reference_map)])
         bit_analysis = subprocess.run(
-            [sys.executable, str(root / "scripts" / "analyze_tcc_address_bits.py"), str(out_dir)],
+            bit_analysis_command,
             cwd=root,
         )
         failed = failed or bit_analysis.returncode != 0

@@ -48,9 +48,41 @@ def median(values: list[float]) -> float:
     return statistics.median(values) if values else float("nan")
 
 
+def modal_transition(
+    rows: list[dict], bit: int, excluded_run: str | None = None
+) -> tuple[dict[int, int], dict[int, tuple[int, float]]]:
+    """Learn baseline-dominant -> flipped-dominant ordinal transitions."""
+    counts: dict[int, Counter] = defaultdict(Counter)
+    for row in rows:
+        if int(row["bit"]) != bit or row["run_id"] == excluded_run:
+            continue
+        counts[int(row["baseline_dominant_ordinal"])][
+            int(row["flipped_dominant_ordinal"])
+        ] += 1
+    mapping: dict[int, int] = {}
+    stats: dict[int, tuple[int, float]] = {}
+    for source, targets in counts.items():
+        # Stable tie breaking makes the output reproducible and conservative.
+        target, count = min(
+            targets.items(), key=lambda item: (-item[1], item[0])
+        )
+        mapping[source] = target
+        stats[source] = (sum(targets.values()), count / sum(targets.values()))
+    return mapping, stats
+
+
+def compose(left: tuple[int, ...], right: tuple[int, ...]) -> tuple[int, ...]:
+    """Return left after right for permutations represented as lookup tuples."""
+    return tuple(left[right[index]] for index in range(len(left)))
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("experiment_dir", type=Path)
+    parser.add_argument(
+        "--reference-map", type=Path,
+        help="optional frozen CSV map with bit,baseline_ordinal,predicted_flipped_ordinal columns",
+    )
     args = parser.parse_args()
     root = args.experiment_dir.resolve()
     plan_path = root / "plan.json"
@@ -259,6 +291,268 @@ def main() -> int:
             f"{summary_rows[-1]['max_tcc_read_total_flip_minus_baseline']:.0f}]"
             if fractions else f"bit {bit}: no valid paired profiles"
         )
+
+    # Learn conditional ordinal maps and evaluate them on whole held-out runs.
+    ordinal_maps: dict[int, dict[int, int]] = {}
+    ordinal_map_rows = []
+    for bit in bits:
+        mapping, map_stats = modal_transition(comparisons, bit)
+        ordinal_maps[bit] = mapping
+        for source in range(32):
+            if source not in mapping:
+                continue
+            count, share = map_stats[source]
+            ordinal_map_rows.append(
+                {
+                    "bit": bit,
+                    "baseline_ordinal": source,
+                    "predicted_flipped_ordinal": mapping[source],
+                    "predicted_xor": source ^ mapping[source],
+                    "training_pairs": count,
+                    "modal_share": share,
+                }
+            )
+
+    lopo_rows = []
+    for bit in bits:
+        for held_run in completed_runs:
+            mapping, _ = modal_transition(comparisons, bit, excluded_run=held_run)
+            held_pairs = [
+                row for row in comparisons
+                if int(row["bit"]) == bit and row["run_id"] == held_run
+            ]
+            correct = sum(
+                mapping.get(int(row["baseline_dominant_ordinal"]))
+                == int(row["flipped_dominant_ordinal"])
+                for row in held_pairs
+            )
+            identity_correct = sum(
+                int(row["baseline_dominant_ordinal"])
+                == int(row["flipped_dominant_ordinal"])
+                for row in held_pairs
+            )
+            raw_l1, mapped_l1, mapped_cosine = [], [], []
+            secondary_correct = secondary_valid = 0
+            for row in held_pairs:
+                key = (
+                    row["run_id"], int(row["buffer_id"]), int(row["repeat"]),
+                    int(row["baseline_offset_bytes"]),
+                )
+                flipped_key = (*key[:3], int(row["flipped_offset_bytes"]))
+                baseline_profile = candidate_profiles.get(key)
+                flipped_profile = candidate_profiles.get(flipped_key)
+                if baseline_profile is None or flipped_profile is None:
+                    continue
+                raw_l1.append(l1(baseline_profile, flipped_profile))
+                if len(mapping) == 32 and len(set(mapping.values())) == 32:
+                    mapped_profile = [0.0] * 32
+                    for source, target in mapping.items():
+                        mapped_profile[target] = baseline_profile[source]
+                    mapped_l1.append(l1(mapped_profile, flipped_profile))
+                    mapped_cosine.append(cosine(mapped_profile, flipped_profile))
+
+                baseline_order = sorted(
+                    (index for index, value in enumerate(baseline_profile) if value > 0),
+                    key=baseline_profile.__getitem__, reverse=True,
+                )
+                flipped_order = sorted(
+                    (index for index, value in enumerate(flipped_profile) if value > 0),
+                    key=flipped_profile.__getitem__, reverse=True,
+                )
+                if len(baseline_order) >= 2 and len(flipped_order) >= 2:
+                    secondary_valid += 1
+                    secondary_correct += (
+                        mapping.get(baseline_order[1]) == flipped_order[1]
+                    )
+            n_pairs = len(held_pairs)
+            lopo_rows.append(
+                {
+                    "run_id": held_run,
+                    "bit": bit,
+                    "n_pairs": n_pairs,
+                    "predicted_correct": correct,
+                    "predicted_accuracy": correct / n_pairs if n_pairs else float("nan"),
+                    "identity_correct": identity_correct,
+                    "identity_accuracy": identity_correct / n_pairs if n_pairs else float("nan"),
+                    "median_raw_profile_L1": median(raw_l1),
+                    "median_mapped_profile_L1": median(mapped_l1),
+                    "median_mapped_profile_cosine": median(mapped_cosine),
+                    "secondary_correct": secondary_correct,
+                    "secondary_valid": secondary_valid,
+                    "secondary_accuracy": (
+                        secondary_correct / secondary_valid if secondary_valid else float("nan")
+                    ),
+                    "training_map_is_permutation": (
+                        len(mapping) == 32 and len(set(mapping.values())) == 32
+                    ),
+                }
+            )
+
+    structure_rows = []
+    eligible_maps: dict[int, tuple[int, ...]] = {}
+    for bit, mapping in ordinal_maps.items():
+        is_complete = len(mapping) == 32
+        is_bijective = is_complete and len(set(mapping.values())) == 32
+        involution_count = (
+            sum(mapping.get(mapping[source]) == source for source in range(32))
+            if is_bijective else 0
+        )
+        is_involution = is_bijective and involution_count == 32
+        structure_rows.append(
+            {
+                "bit": bit,
+                "mapped_ordinals": len(mapping),
+                "unique_targets": len(set(mapping.values())),
+                "bijective": is_bijective,
+                "involution_states": involution_count,
+                "involution": is_involution,
+            }
+        )
+        if is_involution and any(mapping[index] != index for index in range(32)):
+            eligible_maps[bit] = tuple(mapping[index] for index in range(32))
+
+    commute_rows = []
+    bits_for_group = sorted(eligible_maps)
+    for index, left_bit in enumerate(bits_for_group):
+        for right_bit in bits_for_group[index + 1:]:
+            left, right = eligible_maps[left_bit], eligible_maps[right_bit]
+            commute_count = sum(
+                compose(left, right)[state] == compose(right, left)[state]
+                for state in range(32)
+            )
+            commute_rows.append(
+                {
+                    "left_bit": left_bit,
+                    "right_bit": right_bit,
+                    "commuting_states": commute_count,
+                    "commute": commute_count == 32,
+                }
+            )
+
+    group_size = 0
+    orbit_sizes: list[int] = []
+    if eligible_maps and all(row["commute"] for row in commute_rows):
+        identity = tuple(range(32))
+        closure = {identity}
+        queue = [identity]
+        generators = list(eligible_maps.values())
+        while queue:
+            current = queue.pop(0)
+            for generator in generators:
+                candidate = compose(generator, current)
+                if candidate not in closure:
+                    closure.add(candidate)
+                    queue.append(candidate)
+        group_size = len(closure)
+        unseen = set(range(32))
+        while unseen:
+            seed = min(unseen)
+            orbit = {permutation[seed] for permutation in closure}
+            orbit_sizes.append(len(orbit))
+            unseen -= orbit
+
+    reference_rows = []
+    if args.reference_map:
+        ref_path = args.reference_map.resolve()
+        if not ref_path.is_file():
+            parser.error(f"reference map does not exist: {ref_path}")
+        reference_maps: dict[int, dict[int, int]] = defaultdict(dict)
+        for row in read_csv(ref_path):
+            reference_maps[int(row["bit"])][int(row["baseline_ordinal"])] = int(
+                row["predicted_flipped_ordinal"]
+            )
+        for bit in bits:
+            reference = reference_maps.get(bit, {})
+            for run_id in completed_runs:
+                held_pairs = [
+                    row for row in comparisons
+                    if int(row["bit"]) == bit and row["run_id"] == run_id
+                ]
+                scored = [
+                    row for row in held_pairs
+                    if int(row["baseline_dominant_ordinal"]) in reference
+                ]
+                correct = sum(
+                    reference[int(row["baseline_dominant_ordinal"])]
+                    == int(row["flipped_dominant_ordinal"])
+                    for row in scored
+                )
+                unchanged = sum(
+                    int(row["baseline_dominant_ordinal"])
+                    == int(row["flipped_dominant_ordinal"])
+                    for row in scored
+                )
+                reference_rows.append(
+                    {
+                        "run_id": run_id,
+                        "bit": bit,
+                        "n_pairs": len(scored),
+                        "reference_map_coverage": len(scored) / len(held_pairs)
+                        if held_pairs else float("nan"),
+                        "reference_predicted_correct": correct,
+                        "reference_prediction_accuracy": correct / len(scored)
+                        if scored else float("nan"),
+                        "identity_correct": unchanged,
+                        "identity_accuracy": unchanged / len(scored)
+                        if scored else float("nan"),
+                    }
+                )
+
+    lines.extend(
+        [
+            "",
+            "Conditional dominant-ordinal mapping (exploratory):",
+            "For each bit, the map is the modal flipped dominant ordinal conditioned on the baseline dominant ordinal.",
+            "LOPO means leave one complete run out: fit the map on the other runs and score the held-out run.",
+        ]
+    )
+    for bit in bits:
+        rows = [row for row in lopo_rows if int(row["bit"]) == bit]
+        scores = [float(row["predicted_accuracy"]) for row in rows]
+        if rows:
+            lines.append(
+                f"bit {bit}: LOPO per-run top-ordinal accuracy="
+                f"[{min(scores):.3f},{max(scores):.3f}] median={median(scores):.3f}; "
+                f"identity baseline median={median([float(row['identity_accuracy']) for row in rows]):.3f}; "
+                f"map states={len(ordinal_maps[bit])}/32"
+            )
+    if group_size:
+        lines.append(
+            f"Pooled involution maps: bits={','.join(map(str, sorted(eligible_maps)))}; "
+            f"pairwise commute={all(row['commute'] for row in commute_rows)}; "
+            f"generated transformations={group_size}; orbit_sizes={orbit_sizes}."
+        )
+        lines.append(
+            "This permutation-group pattern is consistent with a hidden relabeling of address-bit effects, "
+            "but profiler ordinals are not identified as physical TCC IDs."
+        )
+    for bit in bits:
+        rows = [row for row in lopo_rows if int(row["bit"]) == bit]
+        if rows and rows[0]["median_mapped_profile_L1"] == rows[0]["median_mapped_profile_L1"]:
+            lines.append(
+                f"bit {bit}: LOPO dominant-ordinal permutation gives median full-profile "
+                f"L1={median([float(row['median_mapped_profile_L1']) for row in rows]):.3f} "
+                f"(raw={median([float(row['median_raw_profile_L1']) for row in rows]):.3f}); "
+                f"secondary-ordinal prediction median accuracy="
+                f"{median([float(row['secondary_accuracy']) for row in rows]):.3f}."
+            )
+    if reference_rows:
+        lines.extend(
+            [
+                "",
+                "Frozen reference-map validation (map loaded from --reference-map; no refitting):",
+            ]
+        )
+        for bit in bits:
+            rows = [row for row in reference_rows if int(row["bit"]) == bit]
+            scores = [float(row["reference_prediction_accuracy"]) for row in rows
+                      if not math.isnan(float(row["reference_prediction_accuracy"]))]
+            if scores:
+                lines.append(
+                    f"bit {bit}: runs={len(scores)} frozen-map accuracy range="
+                    f"[{min(scores):.3f},{max(scores):.3f}] median={median(scores):.3f}; "
+                    f"identity median={median([float(row['identity_accuracy']) for row in rows]):.3f}"
+                )
     lines.extend(
         [
             "",
@@ -298,9 +592,47 @@ def main() -> int:
          "min_tcc_read_total_flip_minus_baseline", "max_tcc_read_total_flip_minus_baseline",
          "median_run_profile_L1", "median_run_profile_cosine"],
     )
+    write_csv(
+        root / "address_bit_ordinal_map.csv",
+        ordinal_map_rows,
+        ["bit", "baseline_ordinal", "predicted_flipped_ordinal", "predicted_xor",
+         "training_pairs", "modal_share"],
+    )
+    write_csv(
+        root / "address_bit_lopo_validation.csv",
+        lopo_rows,
+        ["run_id", "bit", "n_pairs", "predicted_correct", "predicted_accuracy",
+         "identity_correct", "identity_accuracy", "median_raw_profile_L1",
+         "median_mapped_profile_L1", "median_mapped_profile_cosine",
+         "secondary_correct", "secondary_valid", "secondary_accuracy",
+         "training_map_is_permutation"],
+    )
+    write_csv(
+        root / "address_bit_map_structure.csv",
+        structure_rows,
+        ["bit", "mapped_ordinals", "unique_targets", "bijective",
+         "involution_states", "involution"],
+    )
+    write_csv(
+        root / "address_bit_map_commutation.csv",
+        commute_rows,
+        ["left_bit", "right_bit", "commuting_states", "commute"],
+    )
+    if reference_rows:
+        write_csv(
+            root / "address_bit_reference_validation.csv",
+            reference_rows,
+            ["run_id", "bit", "n_pairs", "reference_map_coverage",
+             "reference_predicted_correct", "reference_prediction_accuracy",
+             "identity_correct", "identity_accuracy"],
+        )
     (root / "address_bit_analysis.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print(root / "address_bit_analysis.txt")
     print(root / "address_bit_summary.csv")
+    print(root / "address_bit_ordinal_map.csv")
+    print(root / "address_bit_lopo_validation.csv")
+    if reference_rows:
+        print(root / "address_bit_reference_validation.csv")
     return 0 if len(completed_runs) == int(plan["runs"]) else 1
 
 

@@ -4,7 +4,7 @@
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 
-TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值。`tcc_single_line_01` 观察到 allocation 内的单地址选择性；随后 bit20 影响 profile 的结果已在 [tcc_address_bits_02](docs/tcc_address_bits_02_analysis.md) 中用完整 32 个 residue、8 个新 run 独立复现：1,024/1,024 个嵌套配对改变 dominant ordinal，955/1,024 呈 XOR4；bit13 负对照仅 61/1,024 改变且 profile 接近重复噪声。总 `TCC_READ` 计数基本不变。当前证据支持 MI210 高地址位改变逐实例 counter profile，但 ordinal 尚未和物理 TCC 编号对应，也没有证明争用或信道。下一步是 [tcc_address_bits_03](docs/tcc_address_bits_03_protocol.md)，补齐 bit16–19 的完整 residue 映射。
+TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值。`tcc_address_bits_03` 的完整 32-residue、8-run 数据显示，bit16–20 对 dominant ordinal 的条件变换可跨整 run 留出预测，并形成 32 态、两两可交换的变换组；但该映射只解释最大计数 ordinal，不能解释第二计数分量，也未与物理 TCC 编号对应。详见 [tcc_address_bits_03 分析](docs/tcc_address_bits_03_analysis.md)。当前没有证明真实 TCC 争用或 timing-only 信道。下一步用 [tcc_address_bits_04](docs/tcc_address_bits_04_protocol.md) 冻结映射，在新 allocation 和新 run 上做无再拟合验证。
 
 ## MI210 TCC/L2 偏移争用筛查（tcc_probe_01）
 

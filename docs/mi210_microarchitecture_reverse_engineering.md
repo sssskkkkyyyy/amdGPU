@@ -55,6 +55,8 @@
 
 独立确认 [tcc_address_bits_02](tcc_address_bits_02_analysis.md) 使用 8 个新 run 和全部 32 个 256 B residue 复现了 bit20：1,024/1,024 个嵌套配对改变 dominant ordinal，955/1,024 呈 XOR4，8 个 run 的 XOR4 比例为 87.5%–96.1%；翻位前后总 `TCC_READ` 差值仍仅在 −2 到 +2 之间。bit13 负对照只有 61/1,024 改变，profile 距离接近重复噪声。故当前已有可重复的 **bit20 相对 ordinal 变换**，但绝对 ordinal 跨 allocation/run 并非完全稳定，不能把它直接称为物理 TCC hash。
 
+随后 [tcc_address_bits_03](tcc_address_bits_03_analysis.md) 补齐 bit16–19。全局 ordinal XOR 众数对这些位不稳定，但按基准 dominant ordinal 条件化后，bit16–20 各自形成 32 态 involution，五个映射两两交换并生成单一 32 态轨道。留一完整 run 预测 dominant ordinal 的中位准确率为 93.8%–95.3%。这与隐藏的五位二进制坐标相容，是目前最强的映射逆向线索。关键限制是它只预测 dominant ordinal：第二 ordinal 的转移准确率只有约 2%–5%，因此还不能解释完整 TCC profile 或宣称恢复了物理 hash。
+
 ## 未知结构与待回答问题
 
 1. **TCC 地址映射：** 256B 交错之上实际 hash 哪些地址位？GPU 虚拟地址、分配基址或物理页映射是否会改变映射？不同分配、进程和运行之间是否稳定？
@@ -99,7 +101,7 @@
 
 阶段 0 已通过：`tcc_counter_smoke_01` 在 `fpga05` 的 MI210 / `gfx90a` 上以 ROCm 6.3.4 成功采集 `TCC_REQ` 和 `TCC_BUSY`，每个 kernel 的输出包含 32 个实例值。详见 [smoke test 分析](tcc_counter_smoke_01_analysis.md)。这确认了普通用户可用的计数器采集路径；全顺序访问结果近乎均匀，不是地址映射发现。
 
-可行性侦察 [tcc_feasibility_01](tcc_feasibility_01_analysis.md) 的多地址聚合结果近乎均匀；单地址和高位扫描后来显示了 allocation 内地址敏感 profile。bit20 的 XOR4 相对变换已在 [tcc_address_bits_02](tcc_address_bits_02_analysis.md) 中独立复现。下一步执行 [tcc_address_bits_03](tcc_address_bits_03_protocol.md)，用完整 32 个 residue 和 8 个新 run 补齐 bit16–19，并保留 bit20 正对照、bit13 负对照。若这些位也有跨 residue/run 可预测的 ordinal 变换，再用计数器 profile 预选“重叠/分离”地址对做跨进程争用验证；目前尚不能把 ordinal 等同于物理 TCC ID，也没有信道结果。
+可行性侦察 [tcc_feasibility_01](tcc_feasibility_01_analysis.md) 的多地址聚合结果近乎均匀；单地址和高位扫描后来显示了 allocation 内地址敏感 profile。当前应先运行 [tcc_address_bits_04](tcc_address_bits_04_protocol.md)：用 03 的冻结映射对全新 allocation 和 8 个新 run 做预注册的逐项预测，不允许在测试批次重新拟合。只有冻结预测复现，才进入小规模同卡竞争实验；而且需要先解释映射只覆盖 dominant ordinal、未覆盖 profile 第二分量的问题。ordinal 仍未和物理 TCC ID 对应；目前没有通道竞争或信道结果。
 
 ## 资料来源
 
