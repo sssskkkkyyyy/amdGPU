@@ -4,7 +4,33 @@
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 
-TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值。`tcc_address_bits_03` 的完整 32-residue、8-run 数据显示，bit16–20 对 dominant ordinal 的条件变换可跨整 run 留出预测，并形成 32 态、两两可交换的变换组；但该映射只解释最大计数 ordinal，不能解释第二计数分量，也未与物理 TCC 编号对应。详见 [tcc_address_bits_03 分析](docs/tcc_address_bits_03_analysis.md)。当前没有证明真实 TCC 争用或 timing-only 信道。下一步用 [tcc_address_bits_04](docs/tcc_address_bits_04_protocol.md) 冻结映射，在新 allocation 和新 run 上做无再拟合验证。
+TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值。`tcc_address_bits_03` 的完整 32-residue、8-run 数据显示，bit16–20 对 dominant ordinal 的条件变换可跨整 run 留出预测，并形成 32 态、两两可交换的变换组；但该映射只解释最大计数 ordinal，不能解释第二计数分量，也未与物理 TCC 编号对应。详见 [tcc_address_bits_03 分析](docs/tcc_address_bits_03_analysis.md)。当前没有证明真实 TCC 争用或 timing-only 信道。按“先尽快验证提案可行性”的研究目标，当前优先运行 [tcc_contention_pilot_01](docs/tcc_contention_pilot_01_protocol.md)：在同一经计数器核验的分配上比较预测同组/异组竞争，并加入 compute/sham 控制；成功后再做 private-allocation 复现和独立映射验证。
+
+## 预测 TCC 组竞争 pilot（tcc_contention_pilot_01）
+
+这项小规模机制实验使用冻结的 `tcc_address_bits_03` ordinal 变换。每个 run 先测量当前 allocation 的 32 个 baseline residue，再构造 dominant ordinal 0（probe 与 victim 同组）和 1（异组）的地址集；只有 TCC 计数器确认目标地址组后才进行跨进程延迟测试。实验包含同组读、异组读、compute-only 和 sham 四种条件，6 个独立 allocation/run，预计约 3–5 分钟计时加 counter profiling 和初始化。probe 与 victim 通过 HIP IPC 显式共享 allocation，因此这是映射到争用的机制验证，不是 private-memory covert channel；HIP 文档说明不同进程导入同一 handle 时返回的 device pointer 不保证相同，实验会记录各进程的指针视图供解释结果时检查。
+
+```bash
+git pull --ff-only
+python3 scripts/run_tcc_contention_pilot.py --plan-only --device 0 --runs 6
+nohup python3 -u scripts/run_tcc_contention_pilot.py \
+  --device 0 --runs 6 --seed 20261218 \
+  --out results/tcc_contention_pilot_01 \
+  > results/tcc_contention_pilot_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_contention_pilot_01.pid
+```
+
+查看进度及结束状态：
+
+```bash
+tail -n 30 results/tcc_contention_pilot_01.console.log
+find results/tcc_contention_pilot_01 -maxdepth 2 -name complete.json -type f | sort
+pgrep -af 'run_tcc_contention_pilot.py|rocprofv3|tcc_contention_pilot'
+test -f results/tcc_contention_pilot_01/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_contention_pilot_01.tar.gz && echo ARCHIVE_READY
+```
+
+运行设计、分组门槛、完成判据与结果解释见 [pilot protocol](docs/tcc_contention_pilot_01_protocol.md)。
 
 ## MI210 TCC/L2 偏移争用筛查（tcc_probe_01）
 

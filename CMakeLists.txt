@@ -12,3 +12,9 @@ add_custom_command(OUTPUT "${TCC_BENCH}"
   COMMAND "${HIPCC}" -O2 -std=c++17 "${CMAKE_CURRENT_SOURCE_DIR}/src/tcc_probe.cpp" -o "${TCC_BENCH}"
   DEPENDS src/tcc_probe.cpp VERBATIM)
 add_custom_target(tcc_probe_benchmark ALL DEPENDS "${TCC_BENCH}")
+
+set(TCC_CONTENTION_PILOT "${CMAKE_CURRENT_BINARY_DIR}/tcc_contention_pilot")
+add_custom_command(OUTPUT "${TCC_CONTENTION_PILOT}"
+  COMMAND "${HIPCC}" -O2 -std=c++17 "${CMAKE_CURRENT_SOURCE_DIR}/src/tcc_contention_pilot.cpp" -o "${TCC_CONTENTION_PILOT}"
+  DEPENDS src/tcc_contention_pilot.cpp VERBATIM)
+add_custom_target(tcc_contention_pilot DEPENDS "${TCC_CONTENTION_PILOT}")
