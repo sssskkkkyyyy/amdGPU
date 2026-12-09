@@ -247,7 +247,14 @@ def main() -> int:
         effective = total * total / sum(value * value for value in positive) if total else 0.0
         max_share = max(positive) / total if total else 0.0
         negative_fraction = sum(value < 0 for vector in vectors for value in vector) / (32 * len(vectors))
-        total_residual = median_or_nan([sum(vector) - expected["address_count_per_pattern"] for vector in vectors])
+        expected_delta = expected.get(
+            "expected_read_delta_total", expected["address_count_per_pattern"]
+        )
+        total_residual = (
+            median_or_nan([sum(vector) - expected_delta for vector in vectors])
+            if expected_delta is not None
+            else float("nan")
+        )
         repeat_l1_median = median_or_nan(repeat_l1)
         repeat_cos_median = median_or_nan(repeat_cos)
         if not math.isnan(repeat_l1_median):
@@ -418,12 +425,24 @@ def main() -> int:
     median_cross_sorted_l1 = median_or_nan(
         [row["sorted_profile_L1"] for row in run_profile_rows]
     )
+    expected_profile_count = (
+        expected["runs"]
+        * expected["allocations_per_run"]
+        * len(expected["strides_bytes"])
+        * len(expected["base_offsets_bytes"])
+    )
     lines = [
         "MI210 TCC routing feasibility scout",
         f"completed_runs={len(completed_runs)} planned_runs={expected['runs']}",
-        f"paired_read_control_dispatches={len(delta_vectors)} planned_per_run="
+        f"matched_read_control_pairs={len(delta_vectors)} planned_per_run="
         f"{expected['paired_conditions_per_run']}",
-        "Every condition reads the same fixed number of addresses (4,096). Each run uses two separate 34 MiB allocations; exact patterns repeat three times per allocation. Read/control pairs use the same kernel object and are randomized in order.",
+        f"target_dispatches={2 * len(delta_vectors)} planned_total="
+        f"{expected['profiled_dispatches_per_run'] * expected['runs']}",
+        f"positive_TCC_READ_profiles={len(profiles)}/{expected_profile_count}",
+        expected.get(
+            "analysis_description",
+            "Every condition reads 4,096 addresses. Each run uses two separate 34 MiB allocations; exact patterns repeat three times per allocation. Read/control pairs use the same kernel object and are randomized in order.",
+        ),
         "Independent statistical unit: complete run. Repeats within a run estimate measurement stability; they are not independent runs.",
         "Counter instance labels remain serialized ordinals. Same-profile repeat agreement tests whether those ordinals are stable enough for relative comparisons; it does not name a physical TCC index.",
         "Primary counter: TCC_READ(read) - TCC_READ(control). Positive-part normalized vectors are descriptive. They are not exact per-channel request ledgers.",

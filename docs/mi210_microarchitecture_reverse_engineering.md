@@ -93,7 +93,7 @@
 
 阶段 0 已通过：`tcc_counter_smoke_01` 在 `fpga05` 的 MI210 / `gfx90a` 上以 ROCm 6.3.4 成功采集 `TCC_REQ` 和 `TCC_BUSY`，每个 kernel 的输出包含 32 个实例值。详见 [smoke test 分析](tcc_counter_smoke_01_analysis.md)。这确认了普通用户可用的计数器采集路径；全顺序访问结果近乎均匀，不是地址映射发现。
 
-下一步是短版可行性侦察 [tcc_feasibility_01](tcc_feasibility_01_protocol.md)：同一 allocation 上重复少量固定请求数的稀疏模式，再用第二个 allocation 检查分配敏感性。它把校准 02 未能区分的三种解释拆开：ordinal 是否稳定、模式差异是否超过重复噪声、映射是否随 allocation 改变。默认只有 4 个独立 run、576 个 dispatch，完成后按预先设定的门槛决定是否进入双进程争用；若不通过，就停止完整 hash 逆向主张并转回 DMA 传输支线。
+可行性侦察 [tcc_feasibility_01](tcc_feasibility_01_analysis.md) 已完成：read/control 总量和 ordinal 重复性稳定，但 12 种聚合地址模式都近乎均匀，模式差异没有超过重复噪声。因此暂时没有可供双进程测试使用的地址映射。下一步做 [单地址正对照](tcc_single_line_01_protocol.md)：让所有线程读取同一个 cache line，检查逐实例计数是否能看到一个地址的路由，并扫描 32 个相隔 256 B 的候选地址。如果正对照仍不能产生集中且可重复的向量，就停止完整 hash 逆向主张，转回 DMA 传输支线。
 
 ## 资料来源
 

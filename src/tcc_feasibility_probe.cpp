@@ -105,11 +105,15 @@ int main(int argc, char **argv) {
     }
     size_t seq = 0, pair = 0, buffer = 0, stride = 0, base = 0, count = 0,
            repeat = 0;
-    if (!parse_size(fields[0], &seq) || !parse_size(fields[1], &pair) ||
-        !parse_size(fields[2], &buffer) || !parse_size(fields[4], &stride) ||
-        !parse_size(fields[5], &base) || !parse_size(fields[6], &count) ||
-        !parse_size(fields[7], &repeat) || seq == 0 || pair == 0 || buffer > 1 ||
-        stride < 128 || (stride % 128) != 0 || (base % 128) != 0 || count == 0 ||
+    const bool parsed = parse_size(fields[0], &seq) && parse_size(fields[1], &pair) &&
+                        parse_size(fields[2], &buffer) && parse_size(fields[4], &stride) &&
+                        parse_size(fields[5], &base) && parse_size(fields[6], &count) &&
+                        parse_size(fields[7], &repeat);
+    const bool valid_stride =
+        (stride == 0 && count == kBlocks * kThreads) ||
+        (stride >= 128 && (stride % 128) == 0);
+    if (!parsed || seq == 0 || pair == 0 || buffer > 1 || !valid_stride ||
+        (base % 128) != 0 || count == 0 ||
         count > kBlocks * kThreads || repeat == 0) {
       std::fprintf(stderr, "invalid numeric plan row: %s\n", line.c_str());
       return 2;
