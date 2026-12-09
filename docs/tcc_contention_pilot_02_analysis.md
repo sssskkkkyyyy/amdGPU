@@ -27,6 +27,8 @@ The same-group trials yielded only 100–101 active probe samples per run, versu
 
 This is a strong positive **mechanism-feasibility** result for MI210: address sets selected using the frozen bit-16–20 ordinal transforms produced highly concentrated counter profiles, and a second process reading the predicted same-ordinal set slowed the probe much more than reading the different-ordinal set. The compute-only and sham controls were small. The different-ordinal read still caused a measurable slowdown, so the result is differential contention rather than complete isolation between groups.
 
+The probe metric is HIP event time around a kernel launch; under concurrent processes, that interval can include GPU dispatch and queueing effects as well as the probe's load execution. The matched read conditions launched essentially the same number of victim kernels, and the compute/sham controls were small, which supports an address-group-dependent explanation. Still, this experiment does not isolate the delay to L2 service time alone.
+
 This does **not** yet demonstrate a private-memory covert channel. The processes shared an IPC allocation, labels were chosen with privileged TCC counters, and no bits, BER, or communication rate were measured. Counter ordinals are profiler instance positions, not confirmed physical TCC identifiers.
 
 ## Address-map stability finding
