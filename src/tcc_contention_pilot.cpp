@@ -253,7 +253,7 @@ void run_owner(const std::unordered_map<std::string, std::string>& args) {
 
 struct CalibrationPattern {
   unsigned seq;
-  unsigned group;
+  std::string group;
   unsigned repeat;
   bool read_input;
   std::vector<size_t> offsets;
@@ -285,7 +285,7 @@ std::vector<CalibrationPattern> read_calibration_patterns(const std::string& pat
       throw std::runtime_error("Malformed calibration pattern: " + line);
     CalibrationPattern pattern{};
     pattern.seq = static_cast<unsigned>(std::stoul(seq));
-    pattern.group = static_cast<unsigned>(std::stoul(group));
+    pattern.group = group;
     pattern.repeat = static_cast<unsigned>(std::stoul(repeat));
     if (condition != "read" && condition != "control")
       throw std::runtime_error("Invalid calibration condition: " + condition);
