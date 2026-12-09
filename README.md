@@ -4,7 +4,7 @@
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 
-TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 `TCC_REQ` / `TCC_BUSY`，见 [smoke test 分析](docs/tcc_counter_smoke_01_analysis.md)。当前下一批是单进程地址模式 sweep，先用计数器逆向步长/基址与 TCC 请求分布的关系；它不是攻击实验。
+TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值，见 [smoke test 分析](docs/tcc_counter_smoke_01_analysis.md)。最新 calibration 02 修正了 read/control 总量基线，但没有找到稳定地址映射。下一批是 [tcc_feasibility_01 可行性侦察](docs/tcc_feasibility_01_protocol.md)：固定请求数，在同一及独立 allocation 中重复稀疏地址模式，检验计数器 ordinal、模式差异和分配影响；不启动争用攻击。
 
 ## MI210 TCC/L2 偏移争用筛查（tcc_probe_01）
 

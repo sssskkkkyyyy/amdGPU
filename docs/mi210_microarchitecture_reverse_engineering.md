@@ -93,7 +93,7 @@
 
 阶段 0 已通过：`tcc_counter_smoke_01` 在 `fpga05` 的 MI210 / `gfx90a` 上以 ROCm 6.3.4 成功采集 `TCC_REQ` 和 `TCC_BUSY`，每个 kernel 的输出包含 32 个实例值。详见 [smoke test 分析](tcc_counter_smoke_01_analysis.md)。这确认了普通用户可用的计数器采集路径；全顺序访问结果近乎均匀，不是地址映射发现。
 
-接下来先不要重复大范围 stride/offset sweep，也不进入争用攻击。需要设计一个小型 ordinal/分配校准：在同一 allocation 中重复完全相同的稀疏地址模式，再只改变低位 offset；以此分辨计数器序列位置是否稳定、分布变化是否来自地址模式还是分配基址。若无法获得稳定的逐实例身份或稀疏模式分布，完整地址 hash 逆向可能超出当前用户态计数器可观测范围，应停止该目标或转回 DMA 传输支线。实验结果和详细止损标准见 [calibration 02 分析](tcc_map_calibration_02_analysis.md)。
+下一步是短版可行性侦察 [tcc_feasibility_01](tcc_feasibility_01_protocol.md)：同一 allocation 上重复少量固定请求数的稀疏模式，再用第二个 allocation 检查分配敏感性。它把校准 02 未能区分的三种解释拆开：ordinal 是否稳定、模式差异是否超过重复噪声、映射是否随 allocation 改变。默认只有 4 个独立 run、576 个 dispatch，完成后按预先设定的门槛决定是否进入双进程争用；若不通过，就停止完整 hash 逆向主张并转回 DMA 传输支线。
 
 ## 资料来源
 
