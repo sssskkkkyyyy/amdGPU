@@ -34,6 +34,9 @@ struct Pattern {
 constexpr unsigned int kThreads = 256;
 constexpr unsigned int kBlocks = 256;
 constexpr size_t kAllocationBytes = 34ull * 1024 * 1024;
+constexpr size_t kPointerAlignmentBytes = 2ull * 1024 * 1024;
+constexpr size_t kRawAllocationBytes =
+    kAllocationBytes + kPointerAlignmentBytes - 1;
 
 __global__ void tcc_feas_probe(const uint32_t *input, uint64_t *partial,
                                size_t base_offset_bytes, size_t stride_bytes,
@@ -139,7 +142,8 @@ int main(int argc, char **argv) {
   size_t free_bytes = 0;
   size_t total_bytes = 0;
   HIP_CHECK(hipMemGetInfo(&free_bytes, &total_bytes));
-  constexpr size_t kRequestedBytes = 2 * kAllocationBytes + kBlocks * sizeof(uint64_t);
+  constexpr size_t kRequestedBytes =
+      2 * kRawAllocationBytes + kBlocks * sizeof(uint64_t);
   std::printf("device_memory_free_before_alloc=%zu total=%zu requested=%zu\n",
               free_bytes, total_bytes, kRequestedBytes);
   if (free_bytes < kRequestedBytes) {
@@ -148,17 +152,28 @@ int main(int argc, char **argv) {
     return 2;
   }
 
+  uint8_t *raw_input[2] = {nullptr, nullptr};
   uint32_t *input[2] = {nullptr, nullptr};
   uint64_t *partial = nullptr;
-  HIP_CHECK(hipMalloc(&input[0], kAllocationBytes));
-  HIP_CHECK(hipMalloc(&input[1], kAllocationBytes));
+  HIP_CHECK(hipMalloc(&raw_input[0], kRawAllocationBytes));
+  HIP_CHECK(hipMalloc(&raw_input[1], kRawAllocationBytes));
+  for (unsigned int i = 0; i < 2; ++i) {
+    const std::uintptr_t raw_address =
+        reinterpret_cast<std::uintptr_t>(raw_input[i]);
+    const std::uintptr_t aligned_address =
+        (raw_address + kPointerAlignmentBytes - 1) &
+        ~(static_cast<std::uintptr_t>(kPointerAlignmentBytes) - 1);
+    input[i] = reinterpret_cast<uint32_t *>(aligned_address);
+  }
   HIP_CHECK(hipMalloc(&partial, kBlocks * sizeof(uint64_t)));
   HIP_CHECK(hipMemset(input[0], 0x5a, kAllocationBytes));
   HIP_CHECK(hipMemset(input[1], 0xa5, kAllocationBytes));
 
-  std::printf("device=%d allocation_bytes_each=%zu paired_conditions=%zu "
+  std::printf("device=%d allocation_bytes_each=%zu pointer_alignment_bytes=%zu "
+              "raw_allocation_bytes_each=%zu paired_conditions=%zu "
               "device_input_a_ptr=%p device_input_b_ptr=%p\n",
-              device, kAllocationBytes, patterns.size() / 2,
+              device, kAllocationBytes, kPointerAlignmentBytes,
+              kRawAllocationBytes, patterns.size() / 2,
               static_cast<void *>(input[0]), static_cast<void *>(input[1]));
 
   for (const Pattern &pattern : patterns) {
@@ -184,7 +199,7 @@ int main(int argc, char **argv) {
               static_cast<unsigned long long>(checksum));
 
   HIP_CHECK(hipFree(partial));
-  HIP_CHECK(hipFree(input[1]));
-  HIP_CHECK(hipFree(input[0]));
+  HIP_CHECK(hipFree(raw_input[1]));
+  HIP_CHECK(hipFree(raw_input[0]));
   return 0;
 }

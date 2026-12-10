@@ -9,6 +9,7 @@
 ## 设计
 
 - 8 个独立 run，每个 run 新建两块 HIP allocation。
+- 探针在每块稍大的 HIP allocation 内构造 2 MiB 对齐的有效指针区间，因此候选基线地址的 bit6–12 确定为 0；归还时仍释放原始 `hipMalloc` 指针。脚本按每个实际基线地址检查所选位，而不是要求低位实验也必须满足高位扫描的对齐解释。
 - 每块 allocation 选 16 个基准偏移：`0, 8192, ..., 122880` B。它们在 bit6–12 上全为 0，并跨越更高地址位以采到多种基准 ordinal。
 - 对每个基准地址分别测原地址与翻转 bit6、7、8、9、10、11、12 后的地址；相邻 read/control profile 随机交错。
 - 每个地址在每个 allocation 做两个 read/control 重复。每个 run 为 128 个唯一地址、512 个 read/control 配对、1,024 个 profile dispatch；8 run 合计 8,192 dispatch。

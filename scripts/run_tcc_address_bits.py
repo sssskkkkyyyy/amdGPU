@@ -296,8 +296,11 @@ def main() -> int:
         ptr_a = re.search(r"device_input_a_ptr=(0x[0-9a-fA-F]+)", profile_text)
         ptr_b = re.search(r"device_input_b_ptr=(0x[0-9a-fA-F]+)", profile_text)
         pointers = [int(match.group(1), 16) for match in (ptr_a, ptr_b) if match]
+        selected_mask = sum(1 << bit for bit in bits)
         address_bits_isolated = (
-            len(pointers) == ALLOCATIONS and all(pointer % (1 << 21) == 0 for pointer in pointers)
+            len(pointers) == ALLOCATIONS and
+            all(((pointer + residue) & selected_mask) == 0
+                for pointer in pointers for residue in residues)
         )
         launch_match = re.search(r"status=complete launches=(\d+)", profile_text)
         json_files = sorted(profile_dir.rglob("*_results.json"))
@@ -309,7 +312,12 @@ def main() -> int:
             "reported_dispatches": int(launch_match.group(1)) if launch_match else None,
             "device_input_a_ptr": ptr_a.group(1) if ptr_a else None,
             "device_input_b_ptr": ptr_b.group(1) if ptr_b else None,
-            "allocation_bases_2mib_aligned": address_bits_isolated,
+            "allocation_bases_selected_bits_zero": address_bits_isolated,
+            "selected_address_bits_mask": hex(selected_mask),
+            "allocation_bases_2mib_aligned": (
+                len(pointers) == ALLOCATIONS and
+                all(pointer % (1 << 21) == 0 for pointer in pointers)
+            ),
             "result_json": str(json_files[0].relative_to(attempt)) if len(json_files) == 1 else None,
             "git_commit": commit,
         }
@@ -320,8 +328,8 @@ def main() -> int:
         else:
             if not address_bits_isolated:
                 record["error"] = (
-                    "allocation base pointers were missing or not 2 MiB aligned; "
-                    "the planned bit 13..20 perturbations would not isolate those virtual-address bits"
+                    "allocation base plus one or more baseline residues had a selected address bit set; "
+                    "the corresponding address-bit flips would not be isolated"
                 )
             common.write_json(attempt / "failed.json", record)
             print(f"{run_id} failed or address-bit isolation check failed; see {log_path}",
