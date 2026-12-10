@@ -116,9 +116,11 @@ int main(int argc, char **argv) {
         (stride == 0 && count == kBlocks * kThreads) ||
         (stride >= 128 && (stride % 128) == 0);
     if (!parsed || seq == 0 || pair == 0 || buffer > 1 || !valid_stride ||
-        (base % 128) != 0 || count == 0 ||
+        (base % alignof(uint32_t)) != 0 || count == 0 ||
         count > kBlocks * kThreads || repeat == 0) {
-      std::fprintf(stderr, "invalid numeric plan row: %s\n", line.c_str());
+      std::fprintf(stderr,
+                   "invalid numeric plan row (base offset must be %zu-byte aligned): %s\n",
+                   alignof(uint32_t), line.c_str());
       return 2;
     }
     const size_t last = base + (count - 1) * stride;

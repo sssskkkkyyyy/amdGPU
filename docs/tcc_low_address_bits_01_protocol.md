@@ -56,3 +56,9 @@ test -f results/tcc_low_address_bits_01.tar.gz && echo ARCHIVE_READY
 ```
 
 完成标准是日志打印 `Complete:`、run-level `complete.json` 数量为 8、归档存在。把 `results/tcc_low_address_bits_01.tar.gz` 发回；若失败，再附日志末尾和失败 attempt 的 `profile.log`。
+
+## Run 02 failure and correction
+
+`tcc_low_address_bits_02` used the aligned-pointer implementation, but failed before the first HIP dispatch. Its first bit-6 address had base offset 64, which the probe incorrectly rejected because it required every load offset to be 128-byte aligned. A 64-byte offset is valid for the probe's 32-bit load, which requires only 4-byte alignment. The runner also mislabeled the early parser exit as an address-isolation failure because no pointers had been printed. Both issues are fixed: the probe now checks `alignof(uint32_t)`, and the runner records profile/launch errors before pointer-isolation errors. See [run 02 failure analysis](tcc_low_address_bits_02_failure_analysis.md).
+
+After pulling the fix, run the same full scan in a fresh directory, such as `results/tcc_low_address_bits_03`; do not resume run 02 because it has no completed run. Keep the 8-run plan so complete runs remain the independent units. Verify that the plan reports 128 candidates per allocation and 1,024 dispatches per run before starting.

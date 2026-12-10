@@ -326,7 +326,20 @@ def main() -> int:
             common.write_json(attempt / "complete.json", record)
             print(f"[{run_number}/{args.runs}] {run_id}: complete", flush=True)
         else:
-            if not address_bits_isolated:
+            if result.returncode != 0:
+                record["error"] = (
+                    f"profile command exited with status {result.returncode}; "
+                    "inspect profile.log before evaluating pointer isolation"
+                )
+            elif len(json_files) != 1:
+                record["error"] = (
+                    f"expected one profiler result JSON, found {len(json_files)}"
+                )
+            elif not launch_match or int(launch_match.group(1)) != len(rows):
+                record["error"] = (
+                    "probe launch count did not match the plan; inspect profile.log"
+                )
+            elif not address_bits_isolated:
                 record["error"] = (
                     "allocation base plus one or more baseline residues had a selected address bit set; "
                     "the corresponding address-bit flips would not be isolated"
