@@ -2,15 +2,43 @@
 
 本地维护代码，通过 Git 同步到 Linux ROCm 服务器运行。仓库原有 H2D/D2H 传输隔离实验，并新增 MI210 CDNA2 TCC/L2 地址偏移争用筛查。硬件访问和时间测量均在服务器进行。
 
-## 2026-12-11 汇报前的三项验证
+## 当前三个研究方向的进展
 
-当前要尽快回答三个阶段性问题：
+目前三项工作进度不同。低位地址隔离实验未通过检查，不能当作有效结果；私有显存 counter-blind 竞争仍是待验证分支；跨进程 device-counting 已有完整的小样本正面结果。现阶段优先复核计数器信号，同时推进私有显存竞争：
 
-1. **低位映射：** `tcc_low_address_bits_01` 扫描 bit6–12；bit6 是同一 128B cache line 的负对照，bit7–12 是候选 line-address 位。8 个 run、总计 8,192 个 profile dispatch。运行步骤见[协议](docs/tcc_low_address_bits_01_protocol.md)。
+1. **低位映射：** `tcc_low_address_bits_01` 计划扫描 bit6–12；bit6 是同一 128B cache line 的负对照，bit7–12 是候选 line-address 位。此前 run 在 address-bit isolation check 处失败，8 个 run、8,192 个 dispatch 是计划值，不是已完成数据。运行步骤见[协议](docs/tcc_low_address_bits_01_protocol.md)。
 2. **私有显存竞争：** `tcc_private_counterblind_01` 在 probe/victim 使用独立 allocation、计时阶段不读 counters 的条件下验证组别竞争能否泛化。运行步骤见[协议](docs/tcc_private_counterblind_01_protocol.md)。
-3. **用户态 TCC 监听权限：** `tcc_counter_visibility_01` 让普通用户 sampler 不发 kernel，通过 device-counting service 观察另一个进程的 read/sham 活动；记录 UID、组、`CapEff` 和设备节点访问。先跑 `--build-only`，成功后再做约 96 秒采样，步骤见[协议](docs/tcc_counter_visibility_01_protocol.md)。此前的 dispatch-counter smoke 只证明能测自己被 profile 的 kernel，不能证明能监听另一个进程。
+3. **用户态 TCC 监听权限：** `tcc_counter_visibility_02` 已完成 3 个 read + 3 个 sham run。无 root、`CapEff=0` 的 sampler 在 `TCC_BUSY` 正增量上对三个 read run 均得到 AUC=1.000，sham 中位 AUC=0.559。该账号有 `video` 组和 GPU 节点读写权限；每轮还出现缺少 `SYS_PERFMON`、计数器可能不准确的警告，因此这是正面可行性证据，仍需用更多独立 run 复核。详见[结果分析](docs/tcc_counter_visibility_02_analysis.md)。
 
-三项实验的现有证据、阶段门与可用于汇报的主张边界见[提案 v3](docs/proposals/amd_mi210_tcc_security_proposal_v3.md)。device counting 是设备级时间窗口计数，不是进程归属计数；普通用户权限和跨进程可观测性须以 fpga05 上的新实验结果为准。
+三项研究问题的现有证据、阶段门与主张边界见[提案 v3](docs/proposals/amd_mi210_tcc_security_proposal_v3.md)。device counting 是设备级时间窗口计数，不是进程归属计数；当前结果只支持有 GPU 设备访问权限的普通账户在该设置中读取 victim-correlated 信号。
+
+### 下一步：复核跨进程 TCC counter 信号
+
+用同一无 effective capabilities 的账号、相同 32 个 500 ms slot、不同 seed，重复 8 个 read + 8 个 sham run。计划总测量时间约 256 秒；不要在 GPU 0 上并行运行其他 profiler campaign。
+
+```bash
+python3 scripts/run_tcc_counter_visibility.py \
+  --plan-only --device 0 --runs 8 --slots 32 --slot-ms 500 --period-ms 100 \
+  --seed 20261212 --out results/tcc_counter_visibility_confirm_01
+
+nohup python3 -u scripts/run_tcc_counter_visibility.py \
+  --device 0 --runs 8 --slots 32 --slot-ms 500 --period-ms 100 \
+  --seed 20261212 --out results/tcc_counter_visibility_confirm_01 \
+  > results/tcc_counter_visibility_confirm_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_counter_visibility_confirm_01.pid
+```
+
+查看进度和是否完成：
+
+```bash
+tail -n 30 results/tcc_counter_visibility_confirm_01.console.log
+find results/tcc_counter_visibility_confirm_01 -mindepth 2 -maxdepth 2 -name complete.json -type f | wc -l
+pgrep -af 'run_tcc_counter_visibility.py|tcc_device_counter_probe|tcc_counter_victim'
+test -f results/tcc_counter_visibility_confirm_01/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_counter_visibility_confirm_01.tar.gz && echo ARCHIVE_READY
+```
+
+完成时 run 级 `complete.json` 数量应为 16，顶层 `complete.json` 与 `.tar.gz` 都应存在。若日志仍出现 `SYS_PERFMON` warning，也保留并报告；这次复核先确认相同权限条件下的可重复性。
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 
@@ -24,9 +52,9 @@ TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.
 
 这批实验已完成：8/8 个独立 run、64/64 个计时 trial。Forward 和 reverse 的 same-minus-different 都在 8/8 run 为正，中位差分别为 25,666.182 µs 和 25,665.854 µs；四个地址组每 run 都通过计数器校准。完整逐 run 分析见[结果报告](docs/tcc_contention_role_reversal_01_analysis.md)，复现实验的命令和结束检查保留在[protocol](docs/tcc_contention_role_reversal_01_protocol.md)。下一步是用独立 private allocations 测冻结地址规则的 counter-blind 泛化。
 
-## 当前下一步：独立显存的计数器盲测（tcc_private_counterblind_01）
+## 后续分支：独立显存的计数器盲测（tcc_private_counterblind_01）
 
-目标是验证冻结的地址规则能否在 probe 与 victim 各用独立 HIP allocation 时预测同组/异组，并保留 timing 差异。计时前和计时期间不运行 TCC counter profile；八个 allocation pair 的 timing 都完成后，才做事后 counter 标注。所有 allocation 会保持存活到整批结束，并以 IPC handle SHA256 检查 allocation 身份，避免 allocator 重用让不同 run 实际测到同一地址。
+目标是验证冻结的地址规则能否在 probe 与 victim 各用独立 HIP allocation 时预测同组/异组，并保留 timing 差异。计时前和计时期间不运行 TCC counter profile；八个 allocation pair 的 timing 都完成后，才做事后 counter 标注。所有 allocation 会保持存活到整批结束，并以 IPC handle SHA256 检查 allocation 身份，避免 allocator 重用让不同 run 实际测到同一地址。应在计数器复核批次结束后再运行，避免两个 profiler campaign 同时占用 GPU 0。
 
 ```bash
 cd ~/zht/amdGPU/amdGPU

@@ -70,3 +70,7 @@ cat results/tcc_counter_visibility_01/analysis.txt
 ```
 
 请把 `results/tcc_counter_visibility_01.tar.gz` 发回。如果编译失败，先发 `build.log`；如果采集失败，发控制台日志末尾和对应 run 的 `monitor.log`、`samples.csv.meta.txt`。完整归档包含 samples、victim slot/kernel dispatch 记录、CapEff、环境和命令。
+
+## 后续结果
+
+该 protocol 后来用于 `tcc_counter_visibility_02`。6/6 个 run 完成；在 `CapEff=0` 且有 `video` 组/GPU 设备节点访问权的账户中，`TCC_BUSY` 正增量在三个 read run 的 active/idle AUC 均为 1.000。所有 monitor log 同时报告缺少 `SYS_PERFMON` 时计数器可能不准确。完整限制与逐 run 数据见 [02 结果分析](tcc_counter_visibility_02_analysis.md)。下一步是以同样权限和新 seed 扩充到 8 个 read + 8 个 sham 独立 run，命令和结束检查见 [README](../README.md#下一步复核跨进程-tcc-counter-信号)。
