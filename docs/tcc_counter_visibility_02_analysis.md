@@ -4,10 +4,12 @@
 
 On `fpga05` MI210 GPU 0, a separate non-root sampler with `CapEff=0` read device-level TCC counter samples while a same-account victim process accessed its own GPU allocation; `TCC_BUSY` increments separated the victim's active and idle slots in all three read runs. This is positive feasibility evidence for a counter-assisted observer **when the account already has GPU device access**. It is not yet a general unprivileged-user claim or a demonstrated attack.
 
+This was the initial 3+3-run pilot. The larger `tcc_counter_visibility_confirm_01` campaign later added 8 read + 8 sham runs and an independent pilot-trained threshold check; use [the confirmation analysis](tcc_counter_visibility_confirm_01_analysis.md) for the current combined conclusion.
+
 ## Experiment and permissions
 
 - The archive reports 6/6 complete runs: 3 `read` and 3 `sham`. Each run used 32 randomized 500 ms slots, balanced between 16 active and 16 idle labels. The victim used a separate process and its own 64 MiB allocation; active slots repeatedly launched a read kernel. Sham used the same kind of randomized labels but launched no kernels.
-- The sampler launched no GPU kernel. ROCprofiler-SDK device counting sampled `TCC_BUSY`, `TCC_READ`, and `TCC_REQ` every 100 ms. Each run contains 170 samples per counter and 32 instance values per sample. The analysis sums the instances, takes the median feature in the middle 70% of each slot, and computes within-run active-vs-idle AUC. The independent unit is the whole run; slots and samples are nested observations.
+- The sampler launched no GPU kernel. ROCprofiler-SDK device counting sampled `TCC_BUSY`, `TCC_READ`, and `TCC_REQ` every 100 ms. Each run contains 170 samples per counter and 32 counter records per sample. The analysis sums those records, takes the median feature in the middle 70% of each slot, and computes within-run active-vs-idle AUC. The independent unit is the whole run; slots and samples are nested observations. Follow-up inspection of confirmation 01 found that its serialized `DIMENSION_INSTANCE` coordinate is zero for every record; the earlier pilot used the same collector and did not save raw record IDs or check dimension-query status. The aggregate analysis remains valid, but do not interpret those rows as validated physical TCC indices.
 - The sampler ran as EUID 46190, not root, with `CapEff=0000000000000000`. It belonged to the `video` group, and `/dev/kfd` plus the render nodes were readable and writable. Therefore this demonstrates the current account's GPU-device-access permission boundary, not access by an arbitrary account that cannot open GPU device nodes.
 - Every monitor log warns that the device could not be locked for profiling without `SYS_PERFMON`, and that PMCs may be inaccurate. Sampling completed, but the warning makes independent confirmation necessary before treating the measured values as reliable counter telemetry.
 
@@ -21,7 +23,7 @@ The analyzer treats raw values and positive differences between consecutive samp
 | `TCC_READ` positive delta | 0.875, 0.875, 0.875 | **0.875** | 0.500, 0.500, 0.500 | 0.500 |
 | `TCC_REQ` positive delta | 0.875, 0.875, 0.875 | **0.875** | 0.500, 0.500, 0.500 | 0.500 |
 
-For `TCC_BUSY`, the median per-slot positive delta across read runs was 4,854,310,000 in active slots and 182,500 in idle slots. Sham medians were 181,806 and 181,771, respectively. AMD defines `TCC_BUSY` as L2 busy cycles and `TCC_READ`/`TCC_REQ` as read requests / all requests at the tag block; the values here are sums across 32 TCC instances. The three read runs each had 2,316–2,377 victim kernel dispatches in a 500 ms active slot.
+For `TCC_BUSY`, the median per-slot positive delta across read runs was 4,854,310,000 in active slots and 182,500 in idle slots. Sham medians were 181,806 and 181,771, respectively. AMD defines `TCC_BUSY` as L2 busy cycles and `TCC_READ`/`TCC_REQ` as read requests / all requests at the tag block; the values here are sums across 32 returned counter records. The three read runs each had 2,316–2,377 victim kernel dispatches in a 500 ms active slot.
 
 `TCC_READ` and `TCC_REQ` produced identical values and AUCs in these runs. Their active-slot median increment was only 4 per 100 ms sample, versus 0 in idle slots, despite roughly 2,300 read-kernel dispatches per active slot. They are not independent confirmations, and the small values are anomalous for this workload. The strong result is specifically the `TCC_BUSY` time-series signal and should be checked against the profiler warning with a known-workload calibration.
 
@@ -33,11 +35,9 @@ For `TCC_BUSY`, the median per-slot positive delta across read runs was 4,854,31
 4. **This is not yet data recovery or a covert channel.** The experiment used a known randomized active/idle schedule and one large read workload. It did not infer secret content, recover addresses, measure bit rate/BER, or test different UIDs.
 5. **Treat this as a feasibility pilot, not a final security claim.** There are only three independent runs per condition, one sham run has AUC 0.711, and all runs have the `SYS_PERFMON` lock warning. No p-value based on the nested slot pairs should replace the small number of independent runs.
 
-## Recommended next experiment
+## Updated next step
 
-Repeat the same design with at least 8 independent runs per condition, a new randomized seed, and no other profiling job on GPU 0. Keep the same non-root, no-effective-capability account so the threat model stays fixed. Report run-level AUCs and sham results, retain the lock warning, and compare `TCC_BUSY` with the victim's recorded dispatch counts. If a second test account without `video`/render-node access is available, perform a separate access-boundary check; do not mix it into the same-user signal-replication result.
-
-If the counter signal replicates, the counter-assisted listener becomes a viable primary security branch for accounts that can access the GPU device. Continue the counter-blind private-allocation timing experiment as a separate branch: it answers whether a side channel remains when profiler counters are unavailable to the observer.
+The proposed 8+8 repeat has completed. Do not repeat the same active/idle setup again unless profiler permissions change. Before an equal-workload access-pattern experiment, fix and validate the logger's dimension metadata using the raw record IDs and query statuses; until then, treat the 32 records as anonymous positions and use only aggregate device-wide conclusions. Then distinguish two matched-volume victim access patterns and evaluate a fixed classifier on held-out runs. Continue the counter-blind private-allocation timing experiment as a separate branch.
 
 ## Archive and sources
 

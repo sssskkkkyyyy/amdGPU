@@ -73,4 +73,4 @@ cat results/tcc_counter_visibility_01/analysis.txt
 
 ## 后续结果
 
-该 protocol 后来用于 `tcc_counter_visibility_02`。6/6 个 run 完成；在 `CapEff=0` 且有 `video` 组/GPU 设备节点访问权的账户中，`TCC_BUSY` 正增量在三个 read run 的 active/idle AUC 均为 1.000。所有 monitor log 同时报告缺少 `SYS_PERFMON` 时计数器可能不准确。完整限制与逐 run 数据见 [02 结果分析](tcc_counter_visibility_02_analysis.md)。下一步是以同样权限和新 seed 扩充到 8 个 read + 8 个 sham 独立 run，命令和结束检查见 [README](../README.md#下一步复核跨进程-tcc-counter-信号)。
+该 protocol 后来用于 `tcc_counter_visibility_02` 和 `tcc_counter_visibility_confirm_01`。合计 11 个 read + 11 个 sham run；11/11 read run 的 `TCC_BUSY` 正增量 AUC=1.000，且只用 pilot 02 训练的阈值在 confirmation 01 的 8 个 read run 上将 256 个 500 ms active/idle slot 全部分类正确（0/256 个观察错误，名义 2 bit/s）。所有 monitor log 都报告缺少 `SYS_PERFMON` 时计数器可能不准确。当前结论和限制见 [confirmation 分析](tcc_counter_visibility_confirm_01_analysis.md)。后续检查发现归档中 `DIMENSION_INSTANCE` 坐标都为 0；旧采集程序未保存 raw record ID，也未检查查询状态。device-wide 汇总结论不受影响，逐实例映射需先用修订版采集器验证。下一步可先用不同 UID 验证边界（若有获准的第二个 GPU 用户），再测试等工作量的两种 TCC 访问模式能否被盲分类，而非继续重复 read/idle 任务。

@@ -36,6 +36,7 @@ std::map<uint64_t, std::string> g_counter_names;
 struct CounterDimension {
   std::string name;
   rocprofiler_counter_dimension_id_t id{};
+  size_t instance_size{};
 };
 std::map<uint64_t, std::vector<CounterDimension>> g_counter_dimensions;
 std::string g_init_error;
@@ -113,13 +114,20 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
           auto* output = static_cast<std::vector<CounterDimension>*>(dimension_data);
           for (size_t j = 0; j < dimension_count; ++j) {
             output->push_back({dimensions[j].name ? dimensions[j].name : "",
-                               dimensions[j].id});
+                               dimensions[j].id,
+                               static_cast<size_t>(dimensions[j].instance_size)});
           }
           return ROCPROFILER_STATUS_SUCCESS;
         };
         auto& dimensions = g_counter_dimensions[counters[i].handle];
-        rocprofiler_iterate_counter_dimensions(counters[i], dimension_callback,
-                                               &dimensions);
+        const auto dimension_status = rocprofiler_iterate_counter_dimensions(
+            counters[i], dimension_callback, &dimensions);
+        if (dimension_status != ROCPROFILER_STATUS_SUCCESS) {
+          std::fprintf(stderr,
+                       "WARNING: enumerate dimensions for %s failed with status %d\n",
+                       info.name ? info.name : "unknown",
+                       static_cast<int>(dimension_status));
+        }
       }
     }
     return ROCPROFILER_STATUS_SUCCESS;
@@ -166,6 +174,19 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
     first = false;
   }
   std::fprintf(stderr, "\n");
+  for (const auto& item : g_counter_dimensions) {
+    const auto counter_name = g_counter_names.find(item.first);
+    const char* name = counter_name == g_counter_names.end()
+                           ? "unknown"
+                           : counter_name->second.c_str();
+    for (const auto& dimension : item.second) {
+      std::fprintf(stderr,
+                   "counter_dimension counter=%s name=%s id=%llu extent=%zu\n",
+                   name, dimension.name.c_str(),
+                   static_cast<unsigned long long>(dimension.id),
+                   dimension.instance_size);
+    }
+  }
   return 0;
 }
 
@@ -276,7 +297,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "ERROR: cannot open output CSV: %s\n", output_path.c_str());
     return 5;
   }
-  output << "sample,epoch_ns,counter,record_index,dimensions,value\n";
+  output << "sample,epoch_ns,counter,record_index,dimensions,value,"
+            "record_id,dimension_query_status\n";
   std::ofstream ready(ready_path);
   ready << "ready\n";
   ready.close();
@@ -311,8 +333,9 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < record_count; ++i) {
       rocprofiler_counter_id_t counter_id{};
       std::string name = "unknown";
-      if (rocprofiler_query_record_counter_id(records[i].id, &counter_id) ==
-          ROCPROFILER_STATUS_SUCCESS) {
+      const auto counter_id_status =
+          rocprofiler_query_record_counter_id(records[i].id, &counter_id);
+      if (counter_id_status == ROCPROFILER_STATUS_SUCCESS) {
         auto found = g_counter_names.find(counter_id.handle);
         if (found != g_counter_names.end()) name = found->second;
         else {
@@ -324,24 +347,37 @@ int main(int argc, char** argv) {
         }
       }
       std::string dimensions = "none";
-      if (rocprofiler_query_record_counter_id(records[i].id, &counter_id) ==
-          ROCPROFILER_STATUS_SUCCESS) {
+      std::string dimension_query_statuses = "none";
+      if (counter_id_status == ROCPROFILER_STATUS_SUCCESS) {
         auto found = g_counter_dimensions.find(counter_id.handle);
         if (found != g_counter_dimensions.end() && !found->second.empty()) {
           dimensions.clear();
+          dimension_query_statuses.clear();
           for (size_t dimension_index = 0;
                dimension_index < found->second.size(); ++dimension_index) {
             size_t position = 0;
             const auto& dimension = found->second[dimension_index];
-            rocprofiler_query_record_dimension_position(records[i].id,
-                                                         dimension.id, &position);
-            if (dimension_index) dimensions += ';';
-            dimensions += dimension.name + '=' + std::to_string(position);
+            const auto query_status = rocprofiler_query_record_dimension_position(
+                records[i].id, dimension.id, &position);
+            if (dimension_index) {
+              dimensions += ';';
+              dimension_query_statuses += ';';
+            }
+            dimensions += dimension.name + '=';
+            if (query_status == ROCPROFILER_STATUS_SUCCESS) {
+              dimensions += std::to_string(position);
+            } else {
+              dimensions += "error";
+            }
+            dimension_query_statuses += dimension.name + ':' +
+                std::to_string(static_cast<int>(query_status));
           }
         }
       }
       output << sample << ',' << epoch_ns << ',' << name << ',' << i << ','
-             << dimensions << ',' << records[i].counter_value << '\n';
+             << dimensions << ',' << records[i].counter_value << ','
+             << static_cast<unsigned long long>(records[i].id) << ','
+             << dimension_query_statuses << '\n';
     }
     output.flush();
     ++sample;
