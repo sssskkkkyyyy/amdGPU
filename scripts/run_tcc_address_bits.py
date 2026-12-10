@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure how address bits 13..20 change single-address MI210 TCC profiles."""
+"""Measure how selected address bits change single-address MI210 TCC profiles."""
 
 from __future__ import annotations
 
@@ -72,7 +72,7 @@ def build_plan(run_number: int, seed: int, offsets: tuple[int, ...]) -> list[dic
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Flip selected high address bits while keeping a single-address TCC probe"
+        description="Flip selected address bits while keeping a single-address TCC probe"
     )
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--runs", type=int, default=4)
@@ -81,7 +81,7 @@ def main() -> int:
     parser.add_argument("--residue-count", type=int, default=DEFAULT_RESIDUE_COUNT)
     parser.add_argument(
         "--bits", default=','.join(map(str, DEFAULT_BITS)),
-        help="comma-separated address bits to flip (13..20), e.g. 13,20",
+        help="comma-separated address bits to flip (6..20), e.g. 6,7,8,12",
     )
     parser.add_argument("--out", default="results/tcc_address_bits_01")
     parser.add_argument(
@@ -93,18 +93,26 @@ def main() -> int:
     args = parser.parse_args()
     if args.device < 0 or args.runs < 2:
         parser.error("--device must be nonnegative and --runs must be at least 2")
-    if args.residue_step < 256 or args.residue_step % 256 or args.residue_count < 1:
-        parser.error("--residue-step must be a positive multiple of 256 and --residue-count positive")
+    if args.residue_step < 128 or args.residue_step % 128 or args.residue_count < 1:
+        parser.error("--residue-step must be a positive multiple of 128 and --residue-count positive")
     try:
         bits = tuple(int(item) for item in args.bits.split(',') if item.strip())
     except ValueError:
         parser.error("--bits must be a comma-separated list of integers")
-    if not bits or len(set(bits)) != len(bits) or any(bit < 13 or bit > 20 for bit in bits):
-        parser.error("--bits must contain unique bit positions from 13 through 20")
+    if not bits or len(set(bits)) != len(bits) or any(bit < 6 or bit > 20 for bit in bits):
+        parser.error("--bits must contain unique bit positions from 6 through 20")
     residues = tuple(index * args.residue_step for index in range(args.residue_count))
-    if residues[-1] >= 8192:
-        parser.error("baseline residues must stay below 8192 B to hold address bits 13..20 at zero")
+    set_bits = list(bits)
+    invalid_residues = [residue for residue in residues
+                        if any(residue & (1 << bit) for bit in set_bits)]
+    if invalid_residues:
+        parser.error("every baseline residue must have all selected address bits set to zero")
     offsets = address_offsets(residues, bits)
+    expected_offsets = len(residues) * (1 + len(bits))
+    if len(offsets) != expected_offsets:
+        parser.error("baseline and flipped addresses overlap; choose a larger residue step")
+    if max(offsets) + 4 > common.ALLOCATION_BYTES:
+        parser.error("selected addresses exceed the HIP allocation size")
     pairs_per_run = len(offsets) * REPEATS * ALLOCATIONS
     dispatches_per_run = pairs_per_run * 2
 

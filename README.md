@@ -2,6 +2,16 @@
 
 本地维护代码，通过 Git 同步到 Linux ROCm 服务器运行。仓库原有 H2D/D2H 传输隔离实验，并新增 MI210 CDNA2 TCC/L2 地址偏移争用筛查。硬件访问和时间测量均在服务器进行。
 
+## 2026-12-11 汇报前的三项验证
+
+当前要尽快回答三个阶段性问题：
+
+1. **低位映射：** `tcc_low_address_bits_01` 扫描 bit6–12；bit6 是同一 128B cache line 的负对照，bit7–12 是候选 line-address 位。8 个 run、总计 8,192 个 profile dispatch。运行步骤见[协议](docs/tcc_low_address_bits_01_protocol.md)。
+2. **私有显存竞争：** `tcc_private_counterblind_01` 在 probe/victim 使用独立 allocation、计时阶段不读 counters 的条件下验证组别竞争能否泛化。运行步骤见[协议](docs/tcc_private_counterblind_01_protocol.md)。
+3. **用户态 TCC 监听权限：** `tcc_counter_visibility_01` 让普通用户 sampler 不发 kernel，通过 device-counting service 观察另一个进程的 read/sham 活动；记录 UID、组、`CapEff` 和设备节点访问。先跑 `--build-only`，成功后再做约 96 秒采样，步骤见[协议](docs/tcc_counter_visibility_01_protocol.md)。此前的 dispatch-counter smoke 只证明能测自己被 profile 的 kernel，不能证明能监听另一个进程。
+
+三项实验的现有证据、阶段门与可用于汇报的主张边界见[提案 v3](docs/proposals/amd_mi210_tcc_security_proposal_v3.md)。device counting 是设备级时间窗口计数，不是进程归属计数；普通用户权限和跨进程可观测性须以 fpga05 上的新实验结果为准。
+
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 
 TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值。`tcc_address_bits_03` 的完整 32-residue、8-run 数据显示，bit16–20 对 dominant ordinal 的条件变换可跨整 run 留出预测，并形成 32 态、两两可交换的变换组；但该映射只解释最大计数 ordinal，不能解释第二计数分量，也未与物理 TCC 编号对应。详见 [tcc_address_bits_03 分析](docs/tcc_address_bits_03_analysis.md)。Pilot 02 后的角色反转实验在 8/8 个 run、正反两个方向都观察到同组比异组更强的 probe 延迟；同组减异组的中位差约 25.67 ms。该结果增强了 MI210 TCC 地址组竞争的机制证据，但仍是共享 HIP IPC allocation，不是私有内存侧信道或隐蔽信道。详见 [role-reversal 01 分析](docs/tcc_contention_role_reversal_01_analysis.md)。
