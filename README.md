@@ -34,6 +34,36 @@ test -f results/tcc_contention_pilot_01.tar.gz && echo ARCHIVE_READY
 
 pilot 02 已完成；观测到的 same-minus-different 延迟差在 6/6 个 run 中为正。逐 run 数据、计数器校准结果和地址映射稳定性分析见 [pilot 02 分析](docs/tcc_contention_pilot_02_analysis.md)。建议下一步交换 probe 的 target ordinal，确认信号跟随同组关系，而不是固定 ordinal 0 的特性。
 
+## TCC 竞争反向验证（tcc_contention_role_reversal_01）
+
+下一批在每个新 allocation 上同时测试两个方向：probe ordinal 0、victim 同组/异组，以及 probe ordinal 1、victim 同组/异组；两种方向各自带 compute 与 sham 控制。使用 8 个独立 run，每个 run 8 个随机条件，名义 active/idle slot 时间共约 8.5 分钟，另加计数器 profiling 和初始化。脚本继续在每个新 allocation 上用计数器校准四组地址，只把 profiler ordinal 当作观测标签，不称为已验证物理 TCC ID。完整方案、运行和结束检查见[实验 protocol](docs/tcc_contention_role_reversal_01_protocol.md)。
+
+服务器运行：
+
+```bash
+git pull --ff-only
+python3 scripts/run_tcc_contention_pilot.py \
+  --plan-only --device 0 --runs 8 --role-reversal \
+  --out results/tcc_contention_role_reversal_01
+nohup python3 -u scripts/run_tcc_contention_pilot.py \
+  --device 0 --runs 8 --seed 20261210 --role-reversal \
+  --out results/tcc_contention_role_reversal_01 \
+  > results/tcc_contention_role_reversal_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_contention_role_reversal_01.pid
+```
+
+查看是否完成：
+
+```bash
+tail -n 30 results/tcc_contention_role_reversal_01.console.log
+find results/tcc_contention_role_reversal_01/run_* -maxdepth 1 -name complete.json -type f | wc -l
+pgrep -af 'run_tcc_contention_pilot.py|rocprofv3|tcc_contention_pilot'
+test -f results/tcc_contention_role_reversal_01/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_contention_role_reversal_01.tar.gz && echo ARCHIVE_READY
+```
+
+结束后请返回 `results/tcc_contention_role_reversal_01.tar.gz`；中断或失败也请把 partial archive 发回。
+
 ## MI210 TCC/L2 偏移争用筛查（tcc_probe_01）
 
 本批实验先检验一个 AMD 架构机制：两个独立进程在同一张 MI210 上运行时，探测者对 GPU 自有地址集合的延迟是否会受到受害者 TCC/L2 访问影响。代码扫描 32 个候选偏移（每档 256B），受害者在 64MiB 分配中按选定偏移和 8192B 步长访问 2048 个地址，探测者轮询全部 32 个偏移。32 路、256B 交错以及地址 hash 来自 CDNA2/ROCm 文档，但实际地址到通道的映射尚未确认，因此偏移编号只是候选值，不能称为 TCC channel ID。

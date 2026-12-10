@@ -243,12 +243,21 @@ def write_schedule(path: Path, seed: int) -> None:
 
 def write_offsets_for_groups(run_dir: Path,
                              maps: dict[int, tuple[int, ...]],
-                             baseline_ordinals: dict[int, int]) -> dict[str, list[int]]:
-    groups = {
-        "probe_same": address_set(0, 0, maps, baseline_ordinals),
-        "victim_same": address_set(0, 1, maps, baseline_ordinals),
-        "victim_different": address_set(1, 1, maps, baseline_ordinals),
-    }
+                             baseline_ordinals: dict[int, int],
+                             role_reversal: bool = False) -> dict[str, list[int]]:
+    if role_reversal:
+        groups = {
+            "probe_ordinal0": address_set(0, 0, maps, baseline_ordinals),
+            "probe_ordinal1": address_set(1, 0, maps, baseline_ordinals),
+            "victim_ordinal0": address_set(0, 1, maps, baseline_ordinals),
+            "victim_ordinal1": address_set(1, 1, maps, baseline_ordinals),
+        }
+    else:
+        groups = {
+            "probe_same": address_set(0, 0, maps, baseline_ordinals),
+            "victim_same": address_set(0, 1, maps, baseline_ordinals),
+            "victim_different": address_set(1, 1, maps, baseline_ordinals),
+        }
     for name, offsets in groups.items():
         write_offsets(run_dir / f"{name}.offsets", offsets)
     return groups
@@ -396,6 +405,7 @@ def run_trial(binary: Path, device: int, handle_path: Path, trial_dir: Path,
             raise RuntimeError(f"trial {trial_dir.name} exceeded its timeout")
         probe_code = close_role(probe)
         victim_code = close_role(victim)
+        host_wall_elapsed_s = time.time() - start_at
         probe = victim = None
         if probe_code != 0 or victim_code != 0:
             raise RuntimeError(
@@ -419,6 +429,7 @@ def run_trial(binary: Path, device: int, handle_path: Path, trial_dir: Path,
             "active_median_us": statistics.median(active),
             "idle_median_us": statistics.median(idle),
             "delta_active_minus_idle_us": statistics.median(active) - statistics.median(idle),
+            "host_wall_elapsed_s": host_wall_elapsed_s,
             "schedule_slots": SLOTS,
             "schedule_seconds": SLOTS * SLOT_SECONDS,
             "probe_device_ptr": pointer_from_log(trial_dir / "probe.log", "probe_device_ptr"),
@@ -442,7 +453,90 @@ def run_trial(binary: Path, device: int, handle_path: Path, trial_dir: Path,
                     pass
 
 
-def summarize_runs(out_dir: Path, completed: list[dict]) -> None:
+def summarize_runs(out_dir: Path, completed: list[dict],
+                   role_reversal: bool = False, expected_runs: int = 6) -> None:
+    if role_reversal:
+        conditions = (
+            "forward_same", "forward_different", "forward_compute", "forward_sham",
+            "reverse_same", "reverse_different", "reverse_compute", "reverse_sham",
+        )
+        run_rows = []
+        for run_id in sorted({row["run_id"] for row in completed}):
+            values = {row["condition"]: row["delta_active_minus_idle_us"]
+                      for row in completed if row["run_id"] == run_id}
+            if set(values) != set(conditions):
+                continue
+            run_rows.append({
+                "run_id": run_id,
+                **{f"delta_{condition}_us": values[condition]
+                   for condition in conditions},
+                "forward_same_minus_different_us": (
+                    values["forward_same"] - values["forward_different"]),
+                "reverse_same_minus_different_us": (
+                    values["reverse_same"] - values["reverse_different"]),
+                "forward_same_minus_compute_us": (
+                    values["forward_same"] - values["forward_compute"]),
+                "reverse_same_minus_compute_us": (
+                    values["reverse_same"] - values["reverse_compute"]),
+                "forward_same_minus_sham_us": (
+                    values["forward_same"] - values["forward_sham"]),
+                "reverse_same_minus_sham_us": (
+                    values["reverse_same"] - values["reverse_sham"]),
+            })
+        fields = ("run_id", *(f"delta_{condition}_us" for condition in conditions),
+                  "forward_same_minus_different_us",
+                  "reverse_same_minus_different_us",
+                  "forward_same_minus_compute_us", "reverse_same_minus_compute_us",
+                  "forward_same_minus_sham_us", "reverse_same_minus_sham_us")
+        write_rows(out_dir / "run_summary.csv", run_rows, fields)
+        forward = [float(row["forward_same_minus_different_us"]) for row in run_rows]
+        reverse = [float(row["reverse_same_minus_different_us"]) for row in run_rows]
+        f_compute = [float(row["forward_same_minus_compute_us"]) for row in run_rows]
+        r_compute = [float(row["reverse_same_minus_compute_us"]) for row in run_rows]
+        f_sham = [float(row["forward_same_minus_sham_us"]) for row in run_rows]
+        r_sham = [float(row["reverse_same_minus_sham_us"]) for row in run_rows]
+        condition_medians = {
+            condition: statistics.median(
+                float(row[f"delta_{condition}_us"]) for row in run_rows
+            ) if run_rows else float("nan")
+            for condition in conditions
+        }
+        screen_pass = (
+            len(run_rows) == expected_runs
+            and sum(value > 0 for value in forward) >= expected_runs - 1
+            and sum(value > 0 for value in reverse) >= expected_runs - 1
+            and statistics.median(forward) > 0
+            and statistics.median(reverse) > 0
+            and statistics.median(f_compute) > 0
+            and statistics.median(r_compute) > 0
+            and statistics.median(f_sham) > 0
+            and statistics.median(r_sham) > 0
+        )
+        lines = [
+            "MI210 TCC ordinal role-reversal contention experiment",
+            f"complete_independent_runs={len(run_rows)}",
+            "Independent unit: a complete allocation/run; probe windows and timing samples are nested.",
+            "Forward: probe ordinal 0, victim same ordinal 0 vs different ordinal 1.",
+            "Reverse: probe ordinal 1, victim same ordinal 1 vs different ordinal 0.",
+            "Both processes attach to one explicitly shared HIP IPC allocation; this is a mechanism test, not a private-memory channel.",
+            "Each delta is median(probe latency during victim-active slots) minus median(during idle slots).",
+            "",
+            *(f"{condition} median_delta_us={condition_medians[condition]:.4f}"
+              for condition in conditions),
+            f"forward_same_minus_different median_us={statistics.median(forward) if forward else float('nan'):.4f} positive_runs={sum(value > 0 for value in forward)}/{len(forward)}",
+            f"reverse_same_minus_different median_us={statistics.median(reverse) if reverse else float('nan'):.4f} positive_runs={sum(value > 0 for value in reverse)}/{len(reverse)}",
+            f"forward_same_minus_compute median_us={statistics.median(f_compute) if f_compute else float('nan'):.4f}",
+            f"reverse_same_minus_compute median_us={statistics.median(r_compute) if r_compute else float('nan'):.4f}",
+            f"forward_same_minus_sham median_us={statistics.median(f_sham) if f_sham else float('nan'):.4f}",
+            f"reverse_same_minus_sham median_us={statistics.median(r_sham) if r_sham else float('nan'):.4f}",
+            f"role_reversal_screen={'PASS' if screen_pass else 'NO_CLEAR_SIGNAL'}",
+            "",
+            "PASS is a predeclared feasibility screen only; it is not a significance test or proof that the ordinal labels identify physical TCC IDs.",
+            "A convincing result requires positive same-minus-different contrasts in both directions, with compute and sham controls materially smaller.",
+        ]
+        (out_dir / "analysis.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return
+
     conditions = ("same", "different", "compute", "sham")
     run_rows = []
     for run_id in sorted({row["run_id"] for row in completed}):
@@ -469,8 +563,8 @@ def summarize_runs(out_dir: Path, completed: list[dict]) -> None:
     contrast_compute = [float(row["same_minus_compute_us"]) for row in run_rows]
     contrast_sham = [float(row["same_minus_sham_us"]) for row in run_rows]
     screen_pass = (
-        len(run_rows) == 6
-        and sum(value > 0 for value in contrasts) >= 5
+        len(run_rows) == expected_runs
+        and sum(value > 0 for value in contrasts) >= expected_runs - 1
         and statistics.median(contrast_compute) > 0
         and statistics.median(contrast_sham) > 0
     )
@@ -531,10 +625,14 @@ def main() -> int:
     parser.add_argument("--reference-map", type=Path,
                         default=Path("docs/tcc_address_bits_03_ordinal_map.csv"))
     parser.add_argument("--out", default="results/tcc_contention_pilot_01")
+    parser.add_argument("--role-reversal", action="store_true",
+                        help="test both probe/victim ordinal orientations with matched controls")
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args()
     if args.device < 0 or args.runs < 2 or not 0 < args.min_group_share <= 1:
         parser.error("device must be nonnegative, runs >=2, and min-group-share in (0,1]")
+    if args.role_reversal and args.runs < 8:
+        parser.error("--role-reversal requires at least 8 independent runs")
 
     root = Path(__file__).resolve().parents[1]
     reference = (args.reference_map if args.reference_map.is_absolute()
@@ -561,10 +659,17 @@ def main() -> int:
             address_set(target, 0, maps, synthetic_baselines)
             address_set(target, 1, maps, synthetic_baselines)
         print(f"runs={args.runs} allocation_bytes={ALLOCATION_BYTES}")
-        print("calibration: 32 baseline residues x 2 read/control repeats, then 3 group profiles")
-        print(f"profiled_dispatches_per_run={32 * 2 * 2 + 3 * 2} total={args.runs * (32 * 2 * 2 + 3 * 2)}")
-        print("timing: same-read, different-read, compute, sham; 16 randomized 0.5s slots each")
-        print(f"timing_seconds={args.runs * 4 * SLOTS * SLOT_SECONDS:.1f}")
+        group_count = 4 if args.role_reversal else 3
+        condition_count = 8 if args.role_reversal else 4
+        print(f"calibration: 32 baseline residues x 2 read/control repeats, then {group_count} target group profiles")
+        dispatches_per_run = 32 * 2 * 2 + group_count * 2
+        print(f"profiled_dispatches_per_run={dispatches_per_run} total={args.runs * dispatches_per_run}")
+        if args.role_reversal:
+            print("timing: forward/reverse same-read, different-read, compute, sham; 16 randomized 0.5s slots per condition")
+            print("forward: probe ordinal 0; reverse: probe ordinal 1; victim group follows same/different relation")
+        else:
+            print("timing: same-read, different-read, compute, sham; 16 randomized 0.5s slots each")
+        print(f"timing_seconds={args.runs * condition_count * SLOTS * SLOT_SECONDS:.1f}")
         print("per target role=128 cache lines; target ordinals=0,1")
         print(f"minimum_calibrated_dominant_share={args.min_group_share:.2f}")
         print(f"profile_counters={','.join(COUNTERS)} map={reference}")
@@ -596,8 +701,13 @@ def main() -> int:
         "frozen_reference_map": str(reference.relative_to(root)),
         "frozen_reference_sha256": sha256(reference),
         "target_ordinals": [0, 1], "bits_composed": list(BITS),
+        "role_reversal": args.role_reversal,
         "baseline_repeats": 2, "min_group_share": args.min_group_share,
-        "timing_conditions": ["same", "different", "compute", "sham"],
+        "timing_conditions": (
+            ["forward_same", "forward_different", "forward_compute", "forward_sham",
+             "reverse_same", "reverse_different", "reverse_compute", "reverse_sham"]
+            if args.role_reversal else ["same", "different", "compute", "sham"]
+        ),
         "slots_per_condition": SLOTS, "slot_seconds": SLOT_SECONDS,
         "git_commit": commit,
         "interpretation_limit": "explicitly shared HIP IPC allocation; mechanism pilot only",
@@ -707,7 +817,10 @@ def main() -> int:
             if not set(baseline_ordinals.values()).issubset(set(range(32))):
                 raise RuntimeError("baseline calibration returned invalid ordinal labels")
 
-            groups = write_offsets_for_groups(run_dir, maps, baseline_ordinals)
+            groups = write_offsets_for_groups(
+                run_dir, maps, baseline_ordinals,
+                role_reversal=args.role_reversal,
+            )
             group_plan = run_dir / "group_patterns.csv"
             group_rows = write_calibration_plan(group_plan, groups,
                                                 args.seed + 1000 + run_number)
@@ -721,7 +834,12 @@ def main() -> int:
             write_json(run_dir / "pointer_views.json", pointer_views)
             save_calibration(out_dir, run_id, "target_groups", group_records)
             group_summaries = summarize_counter_profiles(group_records)
-            expected = {"probe_same": 0, "victim_same": 0, "victim_different": 1}
+            expected = (
+                {"probe_ordinal0": 0, "probe_ordinal1": 1,
+                 "victim_ordinal0": 0, "victim_ordinal1": 1}
+                if args.role_reversal else
+                {"probe_same": 0, "victim_same": 0, "victim_different": 1}
+            )
             calibration_rows = []
             errors = []
             for row in group_summaries:
@@ -755,9 +873,19 @@ def main() -> int:
             with init_values.open("w", newline="", encoding="utf-8") as stream:
                 writer = csv.writer(stream, lineterminator="\n")
                 writer.writerow(("offset", "value"))
-                probe_nodes = groups["probe_same"]
-                for index, offset in enumerate(probe_nodes):
-                    writer.writerow((offset, (index + 1) % len(probe_nodes)))
+                probe_groups = (
+                    (groups["probe_ordinal0"], groups["probe_ordinal1"])
+                    if args.role_reversal else (groups["probe_same"],)
+                )
+                all_probe_offsets = [offset for probe_nodes in probe_groups
+                                     for offset in probe_nodes]
+                if len(all_probe_offsets) != len(set(all_probe_offsets)):
+                    raise RuntimeError("probe address groups overlap; cannot initialize separate pointer rings")
+                initialized_probe_nodes = 0
+                for probe_nodes in probe_groups:
+                    for index, offset in enumerate(probe_nodes):
+                        writer.writerow((offset, (index + 1) % len(probe_nodes)))
+                    initialized_probe_nodes += len(probe_nodes)
             initialize_command = [
                 str(binary), "--role", "initialize", "--device", str(args.device),
                 "--bytes", str(ALLOCATION_BYTES), "--handle-file", str(handle_path),
@@ -770,7 +898,7 @@ def main() -> int:
                 )
             write_json(run_dir / "initialize.json", {
                 "argv": initialize_command, "exit_code": initialized.returncode,
-                "probe_nodes": len(probe_nodes),
+                "probe_nodes": initialized_probe_nodes,
             })
             if initialized.returncode != 0:
                 raise RuntimeError(f"pointer-ring initialization failed; see {run_dir / 'initialize.log'}")
@@ -778,25 +906,42 @@ def main() -> int:
                 run_dir / "initialize.log", "initialize_device_ptr"
             )
             write_json(run_dir / "pointer_views.json", pointer_views)
-            print(f"[{run_number}/{args.runs}] {run_id}: address groups calibrated; timing 4 controls",
+            timing_condition_count = 8 if args.role_reversal else 4
+            print(f"[{run_number}/{args.runs}] {run_id}: address groups calibrated; timing {timing_condition_count} conditions",
                   flush=True)
 
-            conditions = [
-                ("same", "read", run_dir / "victim_same.offsets"),
-                ("different", "read", run_dir / "victim_different.offsets"),
-                ("compute", "compute", None),
-                ("sham", "sham", None),
-            ]
+            if args.role_reversal:
+                conditions = [
+                    ("forward_same", "read", "probe_ordinal0", "victim_ordinal0"),
+                    ("forward_different", "read", "probe_ordinal0", "victim_ordinal1"),
+                    ("forward_compute", "compute", "probe_ordinal0", None),
+                    ("forward_sham", "sham", "probe_ordinal0", None),
+                    ("reverse_same", "read", "probe_ordinal1", "victim_ordinal1"),
+                    ("reverse_different", "read", "probe_ordinal1", "victim_ordinal0"),
+                    ("reverse_compute", "compute", "probe_ordinal1", None),
+                    ("reverse_sham", "sham", "probe_ordinal1", None),
+                ]
+            else:
+                conditions = [
+                    ("same", "read", "probe_same", "victim_same"),
+                    ("different", "read", "probe_same", "victim_different"),
+                    ("compute", "compute", "probe_same", None),
+                    ("sham", "sham", "probe_same", None),
+                ]
             random.Random(args.seed + run_number * 7919).shuffle(conditions)
             run_results = []
-            for condition, mode, victim_offsets in conditions:
+            condition_seeds = {
+                condition: args.seed + run_number * 1009 + index
+                for index, (condition, *_rest) in enumerate(conditions, 1)
+            }
+            for condition, mode, probe_group, victim_group in conditions:
                 trial_dir = run_dir / "trials" / condition
                 print(f"[{run_number}/{args.runs}] {run_id}: {condition} ({mode})", flush=True)
                 row = run_trial(
                     binary, args.device, handle_path, trial_dir,
-                    run_dir / "probe_same.offsets", victim_offsets, mode,
-                    args.seed + run_number * 1009 +
-                    {"same": 1, "different": 2, "compute": 3, "sham": 4}[condition],
+                    run_dir / f"{probe_group}.offsets",
+                    run_dir / f"{victim_group}.offsets" if victim_group else None,
+                    mode, condition_seeds[condition],
                 )
                 row["run_id"] = run_id
                 run_results.append(row)
@@ -825,7 +970,8 @@ def main() -> int:
             write_rows(out_dir / "trial_summary.csv", all_trials,
                        ("run_id", "condition", "mode", "active_samples", "idle_samples",
                         "active_median_us", "idle_median_us",
-                        "delta_active_minus_idle_us", "schedule_slots", "schedule_seconds"))
+                        "delta_active_minus_idle_us", "host_wall_elapsed_s",
+                        "schedule_slots", "schedule_seconds"))
             write_json(run_dir / "complete.json", {
                 "run_id": run_id, "status": "complete",
                 "calibrated_groups": calibration_rows,
@@ -855,8 +1001,10 @@ def main() -> int:
         write_rows(out_dir / "trial_summary.csv", all_trials,
                    ("run_id", "condition", "mode", "active_samples", "idle_samples",
                     "active_median_us", "idle_median_us",
-                    "delta_active_minus_idle_us", "schedule_slots", "schedule_seconds"))
-        summarize_runs(out_dir, all_trials)
+                    "delta_active_minus_idle_us", "host_wall_elapsed_s",
+                    "schedule_slots", "schedule_seconds"))
+        summarize_runs(out_dir, all_trials, role_reversal=args.role_reversal,
+                       expected_runs=args.runs)
     if failure:
         write_json(out_dir / "failed.json", {"status": "partial", "error": failure})
         archive = make_archive(out_dir)

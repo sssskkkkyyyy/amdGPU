@@ -46,7 +46,9 @@ Pilot 02 每个活动 slot 发出约 288–304 个 victim kernel，空闲 slot �
 
 在新鲜的共享 IPC allocation 上反转 pilot 02 的角色：probe 固定为 ordinal 1，比较 victim 访问 ordinal 1（同组）与 ordinal 0（异组）。保留同等 kernel 数、工作时长、访问数、launch 配置和随机化 slot 次序；保留 compute-only、sham、空闲控制。重新采集 profiler 计数仅用于确认地址组标签。建议至少 8 个完整独立 run，冻结分析脚本和主要指标。
 
-主要指标为每个 run 的 `same − different` active-minus-idle 延迟差；辅助记录 host wall time、HIP event time、实际 kernel 数、GPU 时钟和计数器。预先约定通过条件：两种角色方向的同组减异组差均以 run 为单位稳定为正（例如各方向至少 7/8 个 run 为正，且 run-level 区间不跨零）；compute/sham 不出现同量级差异；结论对去除极端 run 稳定。若差异只跟 ordinal 0 或某种 probe/victim 配置走，不随“同组关系”互换，则 H2 不通过。
+实现方案同时包含正向与反向两种 probe 组，每个方向都有 same/different、compute、sham 条件；运行步骤和完成判据见 [role-reversal 01 protocol](../tcc_contention_role_reversal_01_protocol.md)。
+
+主要指标为每个 run 的 `same − different` active-minus-idle 延迟差；同时记录 HIP event 延迟、trial host wall time、victim kernel 数、地址组计数器校准和进程指针视图。预先约定可行性筛查条件：两种角色方向的同组减异组差各自至少 7/8 个 run 为正，且其中位数高于各自 compute/sham 对照差；这只是筛查标准，不是统计显著性结论。若差异只跟 ordinal 0 或某种 probe/victim 配置走，不随“同组关系”互换，则 H2 不通过。
 
 ### 阶段 B：计数器盲测与地址组泛化
 
