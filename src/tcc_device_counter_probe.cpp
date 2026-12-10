@@ -29,6 +29,7 @@ rocprofiler_agent_id_t g_agent{};
 rocprofiler_profile_config_id_t g_profile{};
 bool g_context_started = false;
 int g_device_ordinal = 0;
+rocprofiler_status_t g_device_profile_status = ROCPROFILER_STATUS_SUCCESS;
 std::map<uint64_t, std::string> g_counter_names;
 struct CounterDimension {
   std::string name;
@@ -45,10 +46,10 @@ bool check_status(rocprofiler_status_t status, const char* what) {
   return false;
 }
 
-rocprofiler_status_t set_device_profile(
+void set_device_profile(
     rocprofiler_context_id_t context_id, rocprofiler_agent_id_t,
     rocprofiler_agent_set_profile_callback_t set_config, void*) {
-  return set_config(context_id, g_profile);
+  g_device_profile_status = set_config(context_id, g_profile);
 }
 
 int tool_initialize(rocprofiler_client_finalize_t, void*) {
@@ -142,6 +143,7 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
   if (!check_status(rocprofiler_start_context(g_context), "start context"))
     return 1;
   g_context_started = true;
+  if (!check_status(g_device_profile_status, "set device profile")) return 1;
   std::fprintf(stderr, "device_counter_ready device=%d selected=",
                g_device_ordinal);
   bool first = true;
@@ -158,7 +160,6 @@ void tool_finalize(void*) {
     rocprofiler_stop_context(g_context);
     g_context_started = false;
   }
-  if (g_context.handle != 0) rocprofiler_destroy_context(g_context);
   if (g_profile.handle != 0) rocprofiler_destroy_profile_config(g_profile);
 }
 
