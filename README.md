@@ -4,17 +4,17 @@
 
 ## 当前三个研究方向的进展
 
-目前三项工作进度不同。低位地址扫描 02 在首个 HIP dispatch 前因软件对齐约束退出，原因已定位并修复；该批没有有效映射数据。共享 allocation 的角色反转竞争已有 8/8 run 正面机制证据；用户态 device-counting 已证明同 UID、具备 GPU 节点访问权时能读到另一进程的活动信号。近期优先完成低位地址扫描，不再让 counter record 编号诊断阻塞主线。
+目前三项工作进度不同。低位地址扫描 03 已完成 8/8 个独立 run：bit8 和 bit12 的 profiler ordinal 变换跨 run、跨 allocation 重复；bit9–11 会改变 profile，但没有稳定的单一 XOR 规律。该结果不是物理 TCC 编号或完整 hash 的恢复。共享 allocation 的角色反转竞争已有 8/8 run 正面机制证据；用户态 device-counting 已观察到同 UID、具备 GPU 节点访问权时另一进程的活动信号。完整分析见[低位扫描 03](docs/tcc_low_address_bits_03_analysis.md)。
 
-1. **低位映射：** 扫描 bit6–12；bit6 是同一 128B cache line 内的对照，bit7–12 是候选 line-address 位。`tcc_low_address_bits_02` 实际在 HIP dispatch 前因要求 byte offset 为 128B 对齐而失败；bit6 的 64B 偏移合法，只需 4B 对齐。探针校验和失败分类已修复，完整 8-run 扫描待重跑。细节见[失败分析](docs/tcc_low_address_bits_02_failure_analysis.md)和[协议](docs/tcc_low_address_bits_01_protocol.md)。
+1. **低位映射：** bit6/7 是噪声级对照；bit8 在 8/8 run、16/16 run-allocation 组中以 XOR 11 为主，bit12 同样以 XOR 4 为主（484/512 个嵌套配对）。bit9–11 的 profile 改变明显，但 XOR 变换不稳定。该 ordinal 证据只覆盖部分状态，不是物理 TCC hash。下一步做 bit12 的密集 residue 确认，再用冻结地址对检查竞争是否能跨 allocation 泛化。见[结果分析](docs/tcc_low_address_bits_03_analysis.md)。
 2. **私有显存竞争：** `tcc_private_counterblind_01` 在 probe/victim 使用独立 allocation、计时阶段不读 counters 的条件下验证组别竞争能否泛化。运行步骤见[协议](docs/tcc_private_counterblind_01_protocol.md)。
 3. **用户态 TCC 监听权限：** 合并 `tcc_counter_visibility_02` 与 `tcc_counter_visibility_confirm_01` 后，11/11 个 read run 的 `TCC_BUSY` 正增量 AUC 均为 1.000，11 个 sham 的中位 AUC 为 0.500（范围 0.355–0.711）。仅用 pilot 02 训练的固定阈值，在 confirmation 01 的 8 个 read run 中对 256 个 500 ms slot 观察到 0 个符号错误（名义 2 bit/s）。这是同 UID 的受控活动信号，不代表已证明跨用户攻击。sampler 无 root/effective capabilities，但属于 `video` 组且有 GPU 节点读写权限；所有 run 仍有 `SYS_PERFMON` 警告。新增 metadata run 02 确认 32 条值记录的维度查询状态为成功但坐标全为 0，且每个 counter 的 32 行共用一个 record ID；因此设备级结果有效，逐 TCC 编号仍未建立。详见[活动信号分析](docs/tcc_counter_visibility_confirm_01_analysis.md)和[编号诊断分析](docs/tcc_counter_visibility_metadata_run_02_analysis.md)。
 
 三项研究问题的现有证据、阶段门与主张边界见[提案 v3](docs/proposals/amd_mi210_tcc_security_proposal_v3.md)。device counting 是设备级时间窗口计数，不是进程归属计数；当前结果只支持有 GPU 设备访问权限的普通账户在该设置中读取 victim-correlated 信号。
 
-### 下一步：完成低位地址映射扫描
+### 下一步：密集确认 bit12，再验证私有 allocation 竞争
 
-已修正的扫描可直接用 `scripts/run_tcc_address_bits.py` 对 bit6–12 做 8-run 完整实验。计划规模为每 run 1,024 次 dispatch、总计 8,192 次。bit6 检验同一 cache line 内偏移是否保持相似 profile；bit7–12 检验更低的 line-address 位是否稳定改变 dominant ordinal。若扫描通过，先看效应是否跨完整 run 和两块 allocation 重复，再决定是否推进访问模式分类。device-counting 的逐记录坐标问题另行记录，不妨碍这批 `rocprofv3` dispatch profile 测试。
+低位扫描的探索批已完成。优先对 bit12 做预先限定的确认：`--residue-step 128 --residue-count 32 --bits 12`，保留 8 个完整 run 和每 run 两块 allocation，报告 run-level XOR-4 占比及观察到的 baseline ordinal 数。若关系仍稳定，再冻结地址对并推进 `tcc_private_counterblind_01`，检验共享 allocation 下的同组竞争效应能否迁移到两个进程各自的私有 allocation。结果解释边界与命令见[低位扫描分析](docs/tcc_low_address_bits_03_analysis.md)及[私有 allocation 协议](docs/tcc_private_counterblind_01_protocol.md)。counter 逐记录坐标诊断不阻塞这两个实验。
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 

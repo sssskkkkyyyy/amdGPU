@@ -19,6 +19,7 @@ NVIDIA 上已有 GPU cache/多 GPU 信道工作，故“AMD 上复现一条信�
 | 普通用户 dispatch-counter smoke | fpga05 / MI210 / ROCm 6.3.4 下，普通用户运行 `rocprofv3` 成功采到 `TCC_REQ`、`TCC_BUSY`，各返回 32 个实例值 | 该账号/工具链可 profile 自己被测 kernel 的 TCC dispatch counters | 尚未审计 sampler 的 `CapEff`；不等于默认无额外 capability；更不等于能监听另一个进程 |
 | device-counting 跨进程可见性（pilot 02 + confirmation 01） | 共 11 个 read + 11 个 sham run；11/11 read 的 `TCC_BUSY` 正增量 AUC=1.000，sham AUC 中位数 0.500、范围 0.355–0.711。pilot-only 阈值在 confirmation 的 8 个 read run 上将 256 个 active/idle slot 全部分类正确（观察到 0/256 错误，500 ms/symbol 对应名义 2 bit/s） | 无 Linux effective capabilities、但有 GPU 节点访问权的非 root sampler，可观察同账号另一个进程运行该读 kernel 的 device-wide 信号 | 所有 run 均有 `SYS_PERFMON` 锁定警告；sampler/victim 同 UID；未测试不同 workload、不同 UID、无 GPU 节点权限用户或 secret recovery。metadata run 02 中 dimension ID 7 查询状态成功但坐标全为 0，且每个 counter 的 32 条记录共用同一 record ID；逐实例编号尚未建立 |
 | 地址位 16–20 映射（`tcc_address_bits_03`） | 8 个独立 run、16 个 allocation、14,336 个 dispatch。bit16–20 的 dominant ordinal 改变为 990–1,024/1,024 个嵌套配对；按基准 ordinal 条件化后，leave-one-run-out 中位准确率 93.8%–95.3%。bit13 负对照仅 5.6% 改变 | 地址位确实可重复重排 dominant profiler ordinal；结果呈现可检验的 32 态置换结构 | 不是物理 TCC 编号或完整 hash；五位模型不能解释完整 profile，第二分量预测准确率仅约 2%–5% |
+| 地址位 6–12 映射（`tcc_low_address_bits_03`） | 8 个独立 run、16 个 allocation、8,192 个 dispatch。bit6 和 bit7 各有 23/512 对发生 ordinal 变化；bit8 的 XOR 11 在 8/8 run、16/16 run-allocation 组为主；bit12 的 XOR 4 出现在 484/512 对，且在 8/8 run、16/16 allocation 组为主。bit9–11 改变 profile，但无稳定单一 XOR 变换 | 低地址位影响 profiler ordinal 分布，并给出 bit8/12 的可复验映射假设 | 不是物理 TCC 编号或完整 hash；LOPO map 仅覆盖 9/32 基准 ordinal，嵌套地址对不是独立样本；不能从分类分数推断 32 态映射已恢复 |
 | 同组/异组双进程竞争（`tcc_contention_role_reversal_01`） | 共享 HIP IPC allocation，8 个独立 run。forward 与 reverse 的 same-minus-different 延迟差在 8/8 run 为正，中位数分别 25,666.182 µs、25,665.854 µs；sham 与 compute controls 接近零 | 在 MI210 上有跨进程、与 profiler ordinal 组别相关的差分时延，且角色反转后复现 | 仍是共享 allocation 的机制实验；event latency 混有 queue/dispatch；不是私有显存信道或端到端攻击 |
 | 独立 allocation counter-blind 实验代码 | `tcc_private_counterblind_01` 已准备：计时前/计时中不读 counter，probe/victim 各自 allocation，结束后再标注 ordinal | 已有下一步可直接运行的泛化实验 | 尚无运行结果 |
 
@@ -30,9 +31,9 @@ NVIDIA 上已有 GPU cache/多 GPU 信道工作，故“AMD 上复现一条信�
 
 ### 方向一：继续逆向低位地址映射
 
-现有冻结映射验证 `tcc_address_bits_04` 针对 bit16–20，不能回答更低位。新实验 `tcc_low_address_bits_01` 将以每 8 KiB 取一个基准地址，扫描 bit6–12。bit6 是 128B cache line 内的负对照；bit7–12 改变 line address。8 个独立 run、每 run 两块 allocation，预计总计 8,192 个 TCC profile dispatch。
+探索性扫描 `tcc_low_address_bits_03` 已完成：bit6/7 符合负对照；bit8 的 XOR-11 和 bit12 的 XOR-4 在独立 run 与两块 allocation 间重复。bit9–11 会明显改变 profiler profile，但简单 XOR 常数跨 run 不稳定。该批的 512 个地址配对/bit 是 run 内嵌套观测，推断单位仍为 8 个完整 run。输出 ordinal 只有部分覆盖（映射结构表覆盖 9/32 个基准 ordinal），没有与物理 TCC 编号对应，因此还不能称为恢复了 TCC hash。
 
-**阶段门：**bit6 应基本保持同 ordinal/profile；bit7–12 的变化率和 dominant-ordinal 转移规律应跨 run 与 allocation 复现。若 bit6 也剧烈变化，先检查 cache-line、访问生成和 counter noise，不能直接把 bit7–12 解释为 hash。
+**下一阶段门：**先用 32 个 128B 间隔 residue 对 bit12 做独立密集确认，继续使用 8 个完整 run、双 allocation；评估 XOR-4 份额和 ordinal 覆盖是否保持。之后冻结地址对，交给方向二做竞争泛化测试。完整结果和复现参数见[低位扫描 03 分析](../tcc_low_address_bits_03_analysis.md)。
 
 ### 方向二：把 TCC 竞争推进到私有显存
 
@@ -52,17 +53,16 @@ ROCprofiler 文档把 dispatch counting 与 device counting 明确区分：前�
 
 ## 三项实验的建议运行顺序
 
-1. 再跑一次最小元数据诊断：metadata run 02 的 dimension ID 7 查询 status=0 但坐标全为 0，32 个值记录共用一个 record ID。最新采集器还会查询 dimension ID 0，以核对 SDK 文档中的参数说明。若仍得不到不同坐标，就用固定地址模式验证匿名序列位置的重复性。
-2. 若能获得获准使用 GPU 的第二个账号，先复现不同 UID 的 active/idle 测试，确认监听是否跨用户边界。
-3. 编号校验后，用 32-record TCC counter vector 做两种等工作量访问模式的盲分类，判断设备级计数器是否能泄露 victim 的访问选择，并测 BER/速率。
-4. 做独立 allocation counter-blind 竞争，判断共享 allocation 的效果能否泛化到私有显存；这保留了计数器不可用时的 timing-only 分支。
-5. 再修正低位 bit6–12 的隔离实验，作为解释 TCC 地址模式与访问模式分类的架构支撑。
+1. 对 bit12 做密集、预先限定的确认（32 个 128B 间隔 residue、8 个完整 run、双 allocation），验证 XOR-4 关系与 ordinal 覆盖。
+2. 用通过确认的地址对运行独立 allocation counter-blind 竞争，判断共享 allocation 的效应是否泛化到私有显存。这是 timing-only 威胁模型的关键阶段门。
+3. 不再重复 read/idle counter 检测。获得获准的第二个 GPU 账号后，再测不同 UID；逐记录编号确立后，转向总工作量匹配的访问模式盲分类。
+4. 保留 bit9–11 的不稳定变化作为后续建模问题，不将其与 bit8/12 的稳定 ordinal 关系混为同一简单映射。
 
 三批实验都应在 fpga05、同一 ROCm/driver 环境、无其他 profiler campaign 并发的状态下运行。完成依据统一采用 run-level `complete.json` 与 `.tar.gz` archive；把完整归档发回分析，不把 slot/sample 当作独立重复。
 
 ## 可行性和主要风险
 
-- **低位映射：可行性较高。** 当前扫描脚本已支持 bit6–20；bit6 控制和每 8 KiB 的基准布局用于避免地址碰撞。主要不确定性是低位变化可能只表现为 cache-line 内/组内细节，不能预设形成全 32 态映射。
+- **低位映射：已证明 ordinal 级别存在稳定低位效应，完整逆向仍未完成。** bit8/12 是当前最强候选；bit9–11 暗示多位/多分量或其他映射效应，但当前结果不足以确定机制。主要限制是基准 ordinal 覆盖窄，需用密集 residue 扩大覆盖并避免把 ordinal 当物理 TCC ID。
 - **私有 allocation 竞争：可行性中等。** 共享 IPC 实验效应稳定，现有 blind 实验将直接检验 allocation 泛化。最大风险是 profiler ordinal 对每次 allocation 重标号，冻结规则因此失效。
 - **用户态 counter listener：粗粒度活动检测已稳定复现，攻击性尚待验证。** `TCC_BUSY` 在 11/11 read run 的 AUC 为 1，pilot-only 固定阈值在 8 个 confirmation read run 上分类准确率为 100%；sham 结果接近随机。有效 capability 为零，但账户拥有 `video` 组/GPU 节点访问权。当前结果还只是约 2 bit/s 的粗粒度活动信号；研究贡献需推进到等工作量访问模式推断，并明确同 UID、`SYS_PERFMON` 警告和 device-wide 聚合的边界。
 
@@ -85,6 +85,7 @@ ROCprofiler 文档把 dispatch counting 与 device counting 明确区分：前�
 ## 仓库内实验记录
 
 - [bit16–20 映射分析](../tcc_address_bits_03_analysis.md)
+- [bit6–12 低位扫描 03 分析](../tcc_low_address_bits_03_analysis.md)
 - [低位映射 protocol](../tcc_low_address_bits_01_protocol.md)
 - [共享 allocation role-reversal 分析](../tcc_contention_role_reversal_01_analysis.md)
 - [私有 allocation counter-blind protocol](../tcc_private_counterblind_01_protocol.md)
