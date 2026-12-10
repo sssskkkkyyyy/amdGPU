@@ -39,6 +39,6 @@ The relationship is an ordinal-level observation; the present data do not identi
 
 ## Recommended next experiment
 
-Run a role-reversal check on a fresh shared allocation: use predicted ordinal 1 as the probe group, compare victim reads to ordinal 1 versus ordinal 0, and retain compute/sham controls. If the large excess slowdown follows the **same-group relationship** in both directions, this rules out the simpler explanation that ordinal 0's particular address set is merely more disruptive.
+The role-reversal check is complete. In [role-reversal 01](tcc_contention_role_reversal_01_analysis.md), the same-minus-different contrast was positive in 8/8 independent runs for both probe ordinal 0 and probe ordinal 1. The result lowers the chance that ordinal 0 alone or one probe address set explains the pilot signal.
 
-After that confirmation, move to independently allocated private probe/victim buffers. The allocation-dependent baseline relabeling above means that this step needs a targeting strategy that does not rely on counter access during the attack; the current pilot alone does not supply one.
+The next experiment should use independent probe/victim allocations and freeze the selection rule before timing. Do not use counters on a new allocation to select or adjust address sets; use counters only after timing to label the actual groups. The eight role-reversal runs share an identical baseline residue→ordinal mapping, saved as the [frozen reference table](tcc_role_reversal_01_baseline_reference.csv), but the pilot 02 run 01 shift remains evidence that allocation placement can change the mapping between batches. The private-allocation experiment must test that generalization directly.

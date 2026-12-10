@@ -358,7 +358,8 @@ def write_rows(path: Path, rows: list[dict], fields: tuple[str, ...]) -> None:
 
 def run_trial(binary: Path, device: int, handle_path: Path, trial_dir: Path,
               probe_offsets: Path, victim_offsets: Path | None,
-              mode: str, seed: int) -> dict:
+              mode: str, seed: int,
+              victim_handle_path: Path | None = None) -> dict:
     trial_dir.mkdir(parents=True, exist_ok=True)
     schedule_path = trial_dir / "schedule.csv"
     start_path = trial_dir / "start.txt"
@@ -378,7 +379,8 @@ def run_trial(binary: Path, device: int, handle_path: Path, trial_dir: Path,
     ]
     victim_args = [
         "--role", "victim", "--device", str(device), "--mode", mode,
-        "--handle-file", str(handle_path), "--schedule", str(schedule_path),
+        "--handle-file", str(victim_handle_path or handle_path),
+        "--schedule", str(schedule_path),
         "--ready-file", str(victim_ready), "--start-file", str(start_path),
         "--output", str(trial_dir / "victim.csv"),
     ]

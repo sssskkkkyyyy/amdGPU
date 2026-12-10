@@ -32,6 +32,7 @@ H1 已有较强的 ordinal 级证据，H2 得到初步支持但尚需排除特�
 | `tcc_address_bits_03` | 8 个 run、14,336 个 dispatch、每 run 两个 2 MiB 对齐 allocation、完整 32-residue scan。bit16–20 的条件映射留一 run dominant-ordinal 准确率中位数为 93.8%–95.3%（各 bit 留出范围约 89.1%–98.4%）；五个映射构成双射、involution、彼此交换的 32 态结构。 | 这是目前最强的地址映射结果，但只预测最大计数 ordinal。映射 profile 后的中位 L1 距离仍为 0.70、余弦约 0.775，第二大 ordinal 准确率仅约 2%–5%；尚未恢复完整 TCC 路由。 |
 | `tcc_probe_01` | 136 个计划 run 的摘要显示，另一进程活动时所有 32×32 probe/victim 偏移组合都出现约 +128 至 +177 µs 的普遍延迟差；sham 接近零。单一 probe 偏移没有清晰优势。归档尾部截断，部分原始数据无法复核。 | 支持同卡活动可被计时观察，但没有显示 offset 特异性；不能将普遍变慢解释成 TCC 碰撞。 |
 | `tcc_contention_pilot_02` | 6 个独立 run、24 个 timing trials。每 run 32/32 个基准 residue 得到不同 dominant ordinal，18/18 目标组校准通过；目标 `TCC_READ` dominant share 为 99.56%–99.58%。共享 IPC allocation 中，同组、异组、compute、sham 的 run 级 active-minus-idle 探测延迟中位数分别为 **33,264.846、7,305.918、79.399、−0.120 µs**。同组减异组在 6/6 run 为正，中位差 **25,956.525 µs**，范围 25,703.056–26,792.249 µs。 | MI210 上获得了明确的机制可行性信号：计数器引导的地址组与更大跨进程干扰相关。但 probe/victim 显式共享 IPC allocation，使用 profiler 选择地址标签，尚非私有内存攻击。异组请求仍造成显著变慢。 |
+| `tcc_contention_role_reversal_01` | 8 个独立 run、64 个 timing trials；32/32 目标组校准通过，dominant share 为 99.551%–100%。同组减异组在正向和反向均为 8/8 run 正值；两方向中位差均约 **25,666 µs**。Compute 约 73–80 µs，sham 约 0 µs。 | 角色反转支持干扰随“同组关系”而变化，不是 ordinal 0 单独造成。仍是共享 IPC allocation 的机制实验，且 event 时间可能包含 queue/dispatch 延迟；详见[结果分析](../tcc_contention_role_reversal_01_analysis.md)。 |
 | 传输信道支线 `granularity_rate_sweep_01` | 既有实验记录中，合作式 H2D 粒度编码在 8 bit/s 档的 8 个独立 run 为零 BER；10 bit/s 档误码约 18%，跨组与 sham 接近随机。 | 是 DMA 传输时序信号的旁支结果，不证明 TCC 地址映射或非合作 victim 泄漏，不作为本提案核心贡献。 |
 
 ### Pilot 02 的解释边界
@@ -42,23 +43,19 @@ Pilot 02 每个活动 slot 发出约 288–304 个 victim kernel，空闲 slot �
 
 ## 研究方案与阶段门
 
-### 阶段 A：反向角色验证（下一步）
+### 阶段 A：反向角色验证（已完成）
 
-在新鲜的共享 IPC allocation 上反转 pilot 02 的角色：probe 固定为 ordinal 1，比较 victim 访问 ordinal 1（同组）与 ordinal 0（异组）。保留同等 kernel 数、工作时长、访问数、launch 配置和随机化 slot 次序；保留 compute-only、sham、空闲控制。重新采集 profiler 计数仅用于确认地址组标签。建议至少 8 个完整独立 run，冻结分析脚本和主要指标。
-
-实现方案同时包含正向与反向两种 probe 组，每个方向都有 same/different、compute、sham 条件；运行步骤和完成判据见 [role-reversal 01 protocol](../tcc_contention_role_reversal_01_protocol.md)。
-
-主要指标为每个 run 的 `same − different` active-minus-idle 延迟差；同时记录 HIP event 延迟、trial host wall time、victim kernel 数、地址组计数器校准和进程指针视图。预先约定可行性筛查条件：两种角色方向的同组减异组差各自至少 7/8 个 run 为正，且其中位数高于各自 compute/sham 对照差；这只是筛查标准，不是统计显著性结论。若差异只跟 ordinal 0 或某种 probe/victim 配置走，不随“同组关系”互换，则 H2 不通过。
+[Role-reversal 01](../tcc_contention_role_reversal_01_analysis.md) 在 8 个独立 allocation 上测试了正向和反向 probe 组。两种方向的 same-minus-different 差值都在 8/8 run 为正，中位数均约 25.67 ms；compute 和 sham 控制接近零。该结果支持 H2 的机制可行性，且降低了 ordinal 0 或单个 probe 地址组特异性的解释可能。
 
 ### 阶段 B：计数器盲测与地址组泛化
 
-生成全新的独立私有 allocation。先冻结 address_bits_03 映射和只依赖攻击进程可见信息的选址规则；新批次中不得用 TCC counter 选取 timing 目标或调参。计时结束后才允许采集计数器作盲测标签，检验预先预测的同组/异组是否成立。以完整 allocation/run 留出，报告预测准确率和 run-level 变化，不允许按窗口随机拆分训练集和测试集。
+生成全新的 probe/victim 独立 allocation，进程间不共享 GPU allocation。先冻结地址选择模型；计时前不使用 profiler counter 选地址、调参或剔除失败结果。当前冻结输入是 [role-reversal 01 的 baseline residue→ordinal 表](../tcc_role_reversal_01_baseline_reference.csv) 和 address_bits_03 的 bit16–20 变换。计时后再用计数器标注两边地址集实际落入的 ordinal，作为盲测标签。这样可以检验冻结模型是否在没有在线 counter 的情况下选出同组/异组地址，以及时序差异能否跨独立 allocation 复现。以完整 allocation/run 留出，报告预测准确率和 run-level 变化，不允许按窗口随机拆分训练集和测试集。
 
-阶段 B 的关键问题是 allocation 会造成 ordinal 基线重标记。地址模型必须说明如何在不知道在线 counter 的情况下找到目标组；若模型仅在每次 allocation 都先靠 profiler 校准才有效，就不能称为攻击者可用策略。建议先用一小批独立 allocation 做明确的 go/no-go：冻结选址至少能稳定区分候选组，并且 timing 差异在计数器盲测期间仍存在。失败时停止扩展 covert-channel 编码，回到地址模型的泛化问题。
+阶段 B 的关键问题是 allocation 可能造成 ordinal 基线重标记。选址规则基于前一批冻结的 baseline residue→ordinal 参考表和 bit16–20 变换；脚本让所有 allocation 同时保持存活、记录各自 IPC handle 摘要，并且计时前后不使用 counter 来调整地址。如果事后计数器显示预测标签经常错误，或计时差异不随事后确认的同组关系变化，就说明当前映射无法泛化；此时不应称为攻击者可用策略，也不应继续扩展 covert-channel 编码。实验设计与运行/完成检查命令见[private-allocation protocol](../tcc_private_counterblind_01_protocol.md)。
 
 ### 阶段 C：私有显存 timing-only 安全验证
 
-只有阶段 A、B 均通过后，再让两个进程使用彼此独立的 HIP allocation，不通过 IPC 共享显存。先做非合作 victim 的二分类活动检测：victim 执行真实或代表性 GPU 工作负载，spy 只使用自身计时；训练与测试按完整 run/工作负载留出，报告 ROC/AUC、TPR/FPR、误报漏报及不同工作负载下的稳定性。counter 仅在实验完成后用于解释结果。
+只有阶段 B 证明计数器盲选址和独立 allocation 泛化后，再做非合作 victim 的二分类活动检测：victim 执行真实或代表性 GPU 工作负载，spy 只使用自身计时；训练与测试按完整 run/工作负载留出，报告 ROC/AUC、TPR/FPR、误报漏报及不同工作负载下的稳定性。counter 仅在实验完成后用于解释结果。
 
 如果活动检测成立，再独立开展合作式二进制传输，报告 BER、净 bit rate、时序参数和跨 run/跨 allocation 泛化。侧信道活动检测与合作 covert channel 是两项不同结果，不能互相替代。信道速率不预设目标；先证明泄漏稳定存在，再讨论编码效率。
 
@@ -82,16 +79,16 @@ AMD 侧，*The MALL is Open* 分析 MI300A、MI300X 和 MI250X 的缓存/延迟�
 |---|---|---|
 | MI210 上能否测到逐实例 TCC 计数 | 已具备 | 保留每批计数器预检、read/control 校准和原始 profile。 |
 | 地址高位是否影响 profile | 强正面，但只到 dominant ordinal | 后续模型按完整 run 留出；不把 ordinal 直接写作物理 TCC 编号。 |
-| 同组是否比异组造成更大干扰 | pilot 02 初步支持，n=6 | 角色互换；匹配工作量；增加独立 run；区分 event 时间与 host 时间。 |
+| 同组是否比异组造成更大干扰 | pilot 02 与 role-reversal 01 两批支持，后者 n=8、两个方向均 8/8 正值 | 共享 IPC 下机制证据强；仍需独立 allocation 复现，并区分 event 时间与 queue/dispatch 延迟。 |
 | 是否真是 TCC 而非排队/调度 | 未完全隔离 | 角色反转和 matched controls；若需进一步归因，再加不同 working set/并发时序控制。 |
-| 是否能成为真实安全泄漏 | 未知，是最大风险 | 阶段 B 禁止在线 counter 选址，阶段 C 使用独立私有 allocation；任一失败即不宣称攻击成立。 |
+| 是否能成为真实安全泄漏 | 未知，是最大风险 | 当前下一步是阶段 B 的独立 allocation、counter-blind 泛化实验；未通过前不进入阶段 C，也不宣称攻击成立。 |
 | 新颖性是否足够 | 有 AMD 特定研究问题，但未兑现 | 贡献聚焦 MI210 路由结构与安全后果，不以“移植成功”作为创新；完成正式文献审查后再界定优先权。 |
 
-**整体可行性判断：** 机制研究可行性较高，地址位对 dominant ordinal 的影响有跨 run 数据支持；从机制走到真实攻击的可行性仍不确定。最关键且成本合理的验证是角色反转，其次是计数器盲测的私有 allocation 泛化。研究不需要先恢复完整物理 hash 才能推进，但在 counter-blind 验证通过前，不能声称已得到攻击者可用的 TCC 信道。
+**整体可行性判断：** 机制研究可行性较高，地址位对 dominant ordinal 的影响有跨 run 数据支持；角色反转已在两个方向的 8/8 个 run 复现同组更强干扰。从机制走到真实攻击的可行性仍不确定。当前最关键且成本合理的验证是独立 allocation 上的计数器盲测与 timing 泛化。研究不需要先恢复完整物理 hash 才能推进，但在 counter-blind 验证通过前，不能声称已得到攻击者可用的 TCC 信道。
 
 ## 本次提案的核心结论
 
-> 我们在 MI210 上观察到 bit16–20 的地址变化会以可重复方式重排 TCC profiler 的主导实例 ordinal；在共享 IPC 显存的双进程 pilot 中，计数器校准为同组的读地址比异组地址造成更大的探测延迟。这个结果说明 AMD CDNA 2 的 TCC 路由值得继续做安全验证，但还不是物理 hash 逆向，也不是隐蔽信道。下一步先反转 probe/victim 地址组，确认干扰跟随“同组关系”；若通过，再测试不读计数器、使用私有显存时地址预测和 timing-only 泄漏能否泛化。
+> 我们在 MI210 上观察到 bit16–20 的地址变化会以可重复方式重排 TCC profiler 的主导实例 ordinal；在共享 IPC 显存的双进程实验中，计数器校准为同组的读地址比异组地址造成更大的探测延迟。反转 probe 地址组后，这种差异在两个方向的 8/8 个独立 run 中都复现，支持 MI210 TCC 地址组存在可测的选择性竞争。它还不是物理 hash 逆向或隐蔽信道。下一步测试冻结的地址模型在不使用在线计数器、probe/victim 各用独立显存时能否预测同组关系并保留 timing 差异。
 
 ## 参考资料
 

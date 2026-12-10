@@ -4,65 +4,51 @@
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 
-TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值。`tcc_address_bits_03` 的完整 32-residue、8-run 数据显示，bit16–20 对 dominant ordinal 的条件变换可跨整 run 留出预测，并形成 32 态、两两可交换的变换组；但该映射只解释最大计数 ordinal，不能解释第二计数分量，也未与物理 TCC 编号对应。详见 [tcc_address_bits_03 分析](docs/tcc_address_bits_03_analysis.md)。`tcc_contention_pilot_02` 在 6/6 个 run 中成功校准目标组，同组与异组 active-minus-idle probe 延迟中位数分别为 33.26 ms 和 7.31 ms；该结果支持做一次反向 target-pair 验证，但仍是共享 HIP IPC allocation 的机制实验，不是私有内存隐蔽信道。详见 [pilot 02 分析](docs/tcc_contention_pilot_02_analysis.md)。
+TCC 计数器 smoke test 已确认服务器可从普通用户进程用 ROCm 6.3.4 采集 32 个实例值。`tcc_address_bits_03` 的完整 32-residue、8-run 数据显示，bit16–20 对 dominant ordinal 的条件变换可跨整 run 留出预测，并形成 32 态、两两可交换的变换组；但该映射只解释最大计数 ordinal，不能解释第二计数分量，也未与物理 TCC 编号对应。详见 [tcc_address_bits_03 分析](docs/tcc_address_bits_03_analysis.md)。Pilot 02 后的角色反转实验在 8/8 个 run、正反两个方向都观察到同组比异组更强的 probe 延迟；同组减异组的中位差约 25.67 ms。该结果增强了 MI210 TCC 地址组竞争的机制证据，但仍是共享 HIP IPC allocation，不是私有内存侧信道或隐蔽信道。详见 [role-reversal 01 分析](docs/tcc_contention_role_reversal_01_analysis.md)。
 
-## 预测 TCC 组竞争 pilot（tcc_contention_pilot_01）
+## 已完成的共享 allocation 机制实验
 
-这项小规模机制实验使用冻结的 `tcc_address_bits_03` ordinal 变换。每个 run 先测量当前 allocation 的 32 个 baseline residue，再构造 dominant ordinal 0（probe 与 victim 同组）和 1（异组）的地址集；只有 TCC 计数器确认目标地址组后才进行跨进程延迟测试。实验包含同组读、异组读、compute-only 和 sham 四种条件，6 个独立 allocation/run，预计约 3–5 分钟计时加 counter profiling 和初始化。probe 与 victim 通过 HIP IPC 显式共享 allocation，因此这是映射到争用的机制验证，不是 private-memory covert channel；HIP 文档说明不同进程导入同一 handle 时返回的 device pointer 不保证相同，实验会记录各进程的指针视图供解释结果时检查。
-
-```bash
-git pull --ff-only
-python3 scripts/run_tcc_contention_pilot.py --plan-only --device 0 --runs 6
-nohup python3 -u scripts/run_tcc_contention_pilot.py \
-  --device 0 --runs 6 --seed 20261218 \
-  --out results/tcc_contention_pilot_01 \
-  > results/tcc_contention_pilot_01.console.log 2>&1 < /dev/null &
-echo $! > results/tcc_contention_pilot_01.pid
-```
-
-查看进度及结束状态：
-
-```bash
-tail -n 30 results/tcc_contention_pilot_01.console.log
-find results/tcc_contention_pilot_01 -maxdepth 2 -name complete.json -type f | sort
-pgrep -af 'run_tcc_contention_pilot.py|rocprofv3|tcc_contention_pilot'
-test -f results/tcc_contention_pilot_01/complete.json && echo EXPERIMENT_COMPLETE
-test -f results/tcc_contention_pilot_01.tar.gz && echo ARCHIVE_READY
-```
-
-运行设计、分组门槛、完成判据与结果解释见 [pilot protocol](docs/tcc_contention_pilot_01_protocol.md)。
-
-pilot 02 已完成；观测到的 same-minus-different 延迟差在 6/6 个 run 中为正。逐 run 数据、计数器校准结果和地址映射稳定性分析见 [pilot 02 分析](docs/tcc_contention_pilot_02_analysis.md)。建议下一步交换 probe 的 target ordinal，确认信号跟随同组关系，而不是固定 ordinal 0 的特性。
+早期 pilot 02 和 role-reversal 01 让 probe 与 victim 使用不同地址页，但通过 HIP IPC 访问同一 backing allocation；地址组由 TCC counter 校准。pilot 02 在 6/6 个 run 中同组减异组延迟为正，role-reversal 01 在两个 probe 方向都于 8/8 个 run 复现该差异。它们支持 TCC 地址组相关竞争的机制假设，但尚非私有显存侧信道或隐蔽信道。逐 run 数据见 [pilot 02 分析](docs/tcc_contention_pilot_02_analysis.md) 和 [role-reversal 01 分析](docs/tcc_contention_role_reversal_01_analysis.md)。
 
 ## TCC 竞争反向验证（tcc_contention_role_reversal_01）
 
-下一批在每个新 allocation 上同时测试两个方向：probe ordinal 0、victim 同组/异组，以及 probe ordinal 1、victim 同组/异组；两种方向各自带 compute 与 sham 控制。使用 8 个独立 run，每个 run 8 个随机条件，名义 active/idle slot 时间共约 8.5 分钟，另加计数器 profiling 和初始化。脚本继续在每个新 allocation 上用计数器校准四组地址，只把 profiler ordinal 当作观测标签，不称为已验证物理 TCC ID。完整方案、运行和结束检查见[实验 protocol](docs/tcc_contention_role_reversal_01_protocol.md)。
+这批实验已完成：8/8 个独立 run、64/64 个计时 trial。Forward 和 reverse 的 same-minus-different 都在 8/8 run 为正，中位差分别为 25,666.182 µs 和 25,665.854 µs；四个地址组每 run 都通过计数器校准。完整逐 run 分析见[结果报告](docs/tcc_contention_role_reversal_01_analysis.md)，复现实验的命令和结束检查保留在[protocol](docs/tcc_contention_role_reversal_01_protocol.md)。下一步是用独立 private allocations 测冻结地址规则的 counter-blind 泛化。
 
-服务器运行：
+## 当前下一步：独立显存的计数器盲测（tcc_private_counterblind_01）
+
+目标是验证冻结的地址规则能否在 probe 与 victim 各用独立 HIP allocation 时预测同组/异组，并保留 timing 差异。计时前和计时期间不运行 TCC counter profile；八个 allocation pair 的 timing 都完成后，才做事后 counter 标注。所有 allocation 会保持存活到整批结束，并以 IPC handle SHA256 检查 allocation 身份，避免 allocator 重用让不同 run 实际测到同一地址。
 
 ```bash
+cd ~/zht/amdGPU/amdGPU
 git pull --ff-only
-python3 scripts/run_tcc_contention_pilot.py \
-  --plan-only --device 0 --runs 8 --role-reversal \
-  --out results/tcc_contention_role_reversal_01
-nohup python3 -u scripts/run_tcc_contention_pilot.py \
-  --device 0 --runs 8 --seed 20261210 --role-reversal \
-  --out results/tcc_contention_role_reversal_01 \
-  > results/tcc_contention_role_reversal_01.console.log 2>&1 < /dev/null &
-echo $! > results/tcc_contention_role_reversal_01.pid
+python3 scripts/run_tcc_private_counterblind.py \
+  --plan-only --device 0 --runs 8 \
+  --out results/tcc_private_counterblind_01
+```
+
+计划应显示 8 对 allocation、512 秒计时，以及每对 16 个/总计 128 个事后 profile dispatch。启动：
+
+```bash
+mkdir -p results
+nohup python3 -u scripts/run_tcc_private_counterblind.py \
+  --device 0 --runs 8 --seed 20261211 \
+  --out results/tcc_private_counterblind_01 \
+  > results/tcc_private_counterblind_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_private_counterblind_01.pid
 ```
 
 查看是否完成：
 
 ```bash
-tail -n 30 results/tcc_contention_role_reversal_01.console.log
-find results/tcc_contention_role_reversal_01/run_* -maxdepth 1 -name complete.json -type f | wc -l
-pgrep -af 'run_tcc_contention_pilot.py|rocprofv3|tcc_contention_pilot'
-test -f results/tcc_contention_role_reversal_01/complete.json && echo EXPERIMENT_COMPLETE
-test -f results/tcc_contention_role_reversal_01.tar.gz && echo ARCHIVE_READY
+tail -n 30 results/tcc_private_counterblind_01.console.log
+find results/tcc_private_counterblind_01/run_* -maxdepth 1 -name timing_complete.json -type f | wc -l
+find results/tcc_private_counterblind_01/run_* -maxdepth 1 -name complete.json -type f | wc -l
+pgrep -af 'run_tcc_private_counterblind.py|rocprofv3|tcc_contention_pilot'
+test -f results/tcc_private_counterblind_01/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_private_counterblind_01.tar.gz && echo ARCHIVE_READY
 ```
 
-结束后请返回 `results/tcc_contention_role_reversal_01.tar.gz`；中断或失败也请把 partial archive 发回。
+`timing_complete.json` 数量用于看计时进度，达到 8 后脚本才开始事后计数器标注；最终 run-level `complete.json` 达到 8 才表示每个 run 的事后标注也完成。整批完成标志是日志打印 `Complete:`、run-level `complete.json` 数量为 8、顶层 `complete.json` 存在且显示 `ARCHIVE_READY`。脚本会自动生成 `results/tcc_private_counterblind_01.tar.gz`，请将它发回供分析。完整判据和结果限制见[实验协议](docs/tcc_private_counterblind_01_protocol.md)。
 
 ## MI210 TCC/L2 偏移争用筛查（tcc_probe_01）
 
