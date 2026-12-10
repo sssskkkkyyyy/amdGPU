@@ -8,13 +8,13 @@
 
 1. **低位映射：** `tcc_low_address_bits_01` 计划扫描 bit6–12；bit6 是同一 128B cache line 的负对照，bit7–12 是候选 line-address 位。此前 run 在 address-bit isolation check 处失败，8 个 run、8,192 个 dispatch 是计划值，不是已完成数据。运行步骤见[协议](docs/tcc_low_address_bits_01_protocol.md)。
 2. **私有显存竞争：** `tcc_private_counterblind_01` 在 probe/victim 使用独立 allocation、计时阶段不读 counters 的条件下验证组别竞争能否泛化。运行步骤见[协议](docs/tcc_private_counterblind_01_protocol.md)。
-3. **用户态 TCC 监听权限：** 合并 `tcc_counter_visibility_02` 与 `tcc_counter_visibility_confirm_01` 后，11/11 个 read run 的 `TCC_BUSY` 正增量 AUC 均为 1.000，11 个 sham 的中位 AUC 为 0.500（范围 0.355–0.711）。仅用 pilot 02 训练的固定阈值，在 confirmation 01 的 8 个 read run 中对 256 个 500 ms slot 观察到 0 个符号错误（名义 2 bit/s）。这是同 UID 的受控活动信号，不代表已证明跨用户攻击。sampler 无 root/effective capabilities，但属于 `video` 组且有 GPU 节点读写权限；所有 run 仍有 `SYS_PERFMON` 警告。另一个关键限制是 32 条记录的 `DIMENSION_INSTANCE` 坐标在归档 CSV 中全为 0，且旧采集程序没有保存查询状态和原始 record ID；设备级汇总有效，但逐实例地址模式结论暂不能依赖这列。详见[分析报告](docs/tcc_counter_visibility_confirm_01_analysis.md)。
+3. **用户态 TCC 监听权限：** 合并 `tcc_counter_visibility_02` 与 `tcc_counter_visibility_confirm_01` 后，11/11 个 read run 的 `TCC_BUSY` 正增量 AUC 均为 1.000，11 个 sham 的中位 AUC 为 0.500（范围 0.355–0.711）。仅用 pilot 02 训练的固定阈值，在 confirmation 01 的 8 个 read run 中对 256 个 500 ms slot 观察到 0 个符号错误（名义 2 bit/s）。这是同 UID 的受控活动信号，不代表已证明跨用户攻击。sampler 无 root/effective capabilities，但属于 `video` 组且有 GPU 节点读写权限；所有 run 仍有 `SYS_PERFMON` 警告。新增 metadata run 02 确认 32 条值记录的维度查询状态为成功但坐标全为 0，且每个 counter 的 32 行共用一个 record ID；因此设备级结果有效，逐 TCC 编号仍未建立。详见[活动信号分析](docs/tcc_counter_visibility_confirm_01_analysis.md)和[编号诊断分析](docs/tcc_counter_visibility_metadata_run_02_analysis.md)。
 
 三项研究问题的现有证据、阶段门与主张边界见[提案 v3](docs/proposals/amd_mi210_tcc_security_proposal_v3.md)。device counting 是设备级时间窗口计数，不是进程归属计数；当前结果只支持有 GPU 设备访问权限的普通账户在该设置中读取 victim-correlated 信号。
 
 ### 下一步：从活动检测推进到 TCC 访问模式推断
 
-相同 read/idle campaign 已完成复现，不再重复相同二分类实验。采集程序已补充 raw record ID、dimension query status 和维度 extent；先用短 campaign 检查是否能得到 32 个有效且不同的坐标。如果 SDK 仍只返回 0，就将记录顺序暂称为匿名 ordinal，并用单地址已知模式校验其稳定性。随后，若能获得获准使用 GPU 的第二个账号，用不同 UID 复现 active/idle 解码；在编号校验通过后，再让 victim 在总读量和 dispatch 数匹配的两种地址模式间随机选择，sampler 观察 32-record TCC 向量，用独立训练 run 冻结分类器，再在 held-out runs 和 sham 上报告 run-level accuracy、BER 与速率。具体方案见[confirmation 分析](docs/tcc_counter_visibility_confirm_01_analysis.md)。
+相同 read/idle campaign 已完成复现，不再重复相同二分类实验。metadata run 02 用修订版采集器确认：dimension ID 7 的查询 status=0，但仍只得到坐标 0；每个 counter 的 32 个值共享同一个 record ID。最新采集代码会并行查询 dimension ID 0，以核对 SDK 文档中的参数说明。之后若仍没有可区分坐标，就把 32 条值暂称为匿名序列位置，并用固定地址模式验证其跨采样和跨 run 稳定性。若能获得获准使用 GPU 的第二个账号，可并行用不同 UID 复现 active/idle 解码；编号/顺序校验通过后，再测试等工作量的两种地址模式。具体方案见[confirmation 分析](docs/tcc_counter_visibility_confirm_01_analysis.md)和[编号诊断分析](docs/tcc_counter_visibility_metadata_run_02_analysis.md)。
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 

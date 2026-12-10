@@ -37,7 +37,7 @@ For `TCC_BUSY`, the median per-slot positive delta across read runs was 4,854,31
 
 ## Updated next step
 
-The proposed 8+8 repeat has completed. Do not repeat the same active/idle setup again unless profiler permissions change. Before an equal-workload access-pattern experiment, fix and validate the logger's dimension metadata using the raw record IDs and query statuses; until then, treat the 32 records as anonymous positions and use only aggregate device-wide conclusions. Then distinguish two matched-volume victim access patterns and evaluate a fixed classifier on held-out runs. Continue the counter-blind private-allocation timing experiment as a separate branch.
+The proposed 8+8 repeat has completed. Do not repeat the same active/idle setup again unless profiler permissions change. Metadata run 02 then showed that query status succeeds for descriptor ID 7 but returns zero for every record, while all 32 rows for a counter share one raw record ID. See [the metadata analysis](tcc_counter_visibility_metadata_run_02_analysis.md). The latest sampler probes dimension ID 0 as well; until that check and a fixed-pattern ordering check pass, treat the 32 records as anonymous positions and use only aggregate device-wide conclusions. Then distinguish two matched-volume victim access patterns and evaluate a fixed classifier on held-out runs. Continue the counter-blind private-allocation timing experiment as a separate branch.
 
 ## Archive and sources
 

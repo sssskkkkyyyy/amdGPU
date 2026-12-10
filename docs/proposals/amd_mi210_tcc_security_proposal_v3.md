@@ -17,7 +17,7 @@ NVIDIA 上已有 GPU cache/多 GPU 信道工作，故“AMD 上复现一条信�
 | 证据 | 已有结果 | 能支持什么 | 不能支持什么 |
 |---|---|---|---|
 | 普通用户 dispatch-counter smoke | fpga05 / MI210 / ROCm 6.3.4 下，普通用户运行 `rocprofv3` 成功采到 `TCC_REQ`、`TCC_BUSY`，各返回 32 个实例值 | 该账号/工具链可 profile 自己被测 kernel 的 TCC dispatch counters | 尚未审计 sampler 的 `CapEff`；不等于默认无额外 capability；更不等于能监听另一个进程 |
-| device-counting 跨进程可见性（pilot 02 + confirmation 01） | 共 11 个 read + 11 个 sham run；11/11 read 的 `TCC_BUSY` 正增量 AUC=1.000，sham AUC 中位数 0.500、范围 0.355–0.711。pilot-only 阈值在 confirmation 的 8 个 read run 上将 256 个 active/idle slot 全部分类正确（观察到 0/256 错误，500 ms/symbol 对应名义 2 bit/s） | 无 Linux effective capabilities、但有 GPU 节点访问权的非 root sampler，可观察同账号另一个进程运行该读 kernel 的 device-wide 信号 | 所有 run 均有 `SYS_PERFMON` 锁定警告；sampler/victim 同 UID；未测试不同 workload、不同 UID、无 GPU 节点权限用户或 secret recovery。归档中 `DIMENSION_INSTANCE` 坐标全为 0，旧采集代码忽略查询状态且未保留 raw record ID，所以逐实例编号需先复核 |
+| device-counting 跨进程可见性（pilot 02 + confirmation 01） | 共 11 个 read + 11 个 sham run；11/11 read 的 `TCC_BUSY` 正增量 AUC=1.000，sham AUC 中位数 0.500、范围 0.355–0.711。pilot-only 阈值在 confirmation 的 8 个 read run 上将 256 个 active/idle slot 全部分类正确（观察到 0/256 错误，500 ms/symbol 对应名义 2 bit/s） | 无 Linux effective capabilities、但有 GPU 节点访问权的非 root sampler，可观察同账号另一个进程运行该读 kernel 的 device-wide 信号 | 所有 run 均有 `SYS_PERFMON` 锁定警告；sampler/victim 同 UID；未测试不同 workload、不同 UID、无 GPU 节点权限用户或 secret recovery。metadata run 02 中 dimension ID 7 查询状态成功但坐标全为 0，且每个 counter 的 32 条记录共用同一 record ID；逐实例编号尚未建立 |
 | 地址位 16–20 映射（`tcc_address_bits_03`） | 8 个独立 run、16 个 allocation、14,336 个 dispatch。bit16–20 的 dominant ordinal 改变为 990–1,024/1,024 个嵌套配对；按基准 ordinal 条件化后，leave-one-run-out 中位准确率 93.8%–95.3%。bit13 负对照仅 5.6% 改变 | 地址位确实可重复重排 dominant profiler ordinal；结果呈现可检验的 32 态置换结构 | 不是物理 TCC 编号或完整 hash；五位模型不能解释完整 profile，第二分量预测准确率仅约 2%–5% |
 | 同组/异组双进程竞争（`tcc_contention_role_reversal_01`） | 共享 HIP IPC allocation，8 个独立 run。forward 与 reverse 的 same-minus-different 延迟差在 8/8 run 为正，中位数分别 25,666.182 µs、25,665.854 µs；sham 与 compute controls 接近零 | 在 MI210 上有跨进程、与 profiler ordinal 组别相关的差分时延，且角色反转后复现 | 仍是共享 allocation 的机制实验；event latency 混有 queue/dispatch；不是私有显存信道或端到端攻击 |
 | 独立 allocation counter-blind 实验代码 | `tcc_private_counterblind_01` 已准备：计时前/计时中不读 counter，probe/victim 各自 allocation，结束后再标注 ordinal | 已有下一步可直接运行的泛化实验 | 尚无运行结果 |
@@ -48,11 +48,11 @@ ROCprofiler 文档把 dispatch counting 与 device counting 明确区分：前�
 
 **当前结论：**sampler 为非 root、`CapEff=0`，但属于 `video` 组并可读写 `/dev/kfd` 和 render nodes。复现证据支持“拥有 GPU 设备访问权限的普通账户可以从 device-level TCC counter 观察到同账号另一进程的特定 GPU 读活动”，并通过 active/idle 调制传递低速二进制信号。device counting 是 GPU 范围时间窗计数，不是进程归属计数；所有 22 个 run 都出现缺少 `SYS_PERFMON`、计数可能不准确的警告。不同 UID、其他 victim 工作负载和没有 GPU 节点访问权的账户仍未测试。
 
-**下一阶段门：**停止重复相同的 read/idle 检测。先用修订后的采集器记录 raw record ID、维度 extent 和查询状态，确认 32 条记录是否能解码成有效坐标或稳定 ordinal；当前归档的坐标全是 0。若能获得获准使用 GPU 的第二个账号，可并行用不同 UID 复现 active/idle 解码，判断信号是否跨 Linux 用户边界。编号校验后，让 victim 在总读量和 dispatch 数匹配的两种访问模式之间随机选择，sampler 观察 32-record counter vector，使用独立训练 runs 冻结分类器，在 held-out runs/sham 上报告 run-level accuracy、BER 和 bit rate。该实验检验 TCC 记录向量是否泄露“GPU 正在工作”之外的信息。不同 UID 结果与当前同 UID 结果要分别报告。
+**下一阶段门：**停止重复相同的 read/idle 检测。metadata run 02 已确认 32 个值、维度 extent 32，但 descriptor ID 7 查询状态成功仍全部返回 0，且每个 counter 的 32 个值共用同一 record ID。修订版采集器进一步同时探测 dimension ID 0，以核对 SDK 6.3.x API 文档的限制说明；若两种 query 都无效，再用固定地址模式评估匿名序列位置是否稳定。若能获得获准使用 GPU 的第二个账号，可并行用不同 UID 复现 active/idle 解码。编号/顺序校验后，让 victim 在总读量和 dispatch 数匹配的两种访问模式之间随机选择，sampler 观察 32-record counter vector，使用独立训练 runs 冻结分类器，在 held-out runs/sham 上报告 run-level accuracy、BER 和 bit rate。不同 UID 结果与当前同 UID 结果要分别报告。
 
 ## 三项实验的建议运行顺序
 
-1. 用修订后的采集器做短诊断，记录 raw record ID、维度 extent 和 dimension query status，确认 32 个返回值是否能解码为有效坐标，或至少形成稳定的匿名 ordinal。归档里所有坐标都为 0，旧采集器不记录查询状态，所以这是逐实例实验的前置门。
+1. 再跑一次最小元数据诊断：metadata run 02 的 dimension ID 7 查询 status=0 但坐标全为 0，32 个值记录共用一个 record ID。最新采集器还会查询 dimension ID 0，以核对 SDK 文档中的参数说明。若仍得不到不同坐标，就用固定地址模式验证匿名序列位置的重复性。
 2. 若能获得获准使用 GPU 的第二个账号，先复现不同 UID 的 active/idle 测试，确认监听是否跨用户边界。
 3. 编号校验后，用 32-record TCC counter vector 做两种等工作量访问模式的盲分类，判断设备级计数器是否能泄露 victim 的访问选择，并测 BER/速率。
 4. 做独立 allocation counter-blind 竞争，判断共享 allocation 的效果能否泛化到私有显存；这保留了计数器不可用时的 timing-only 分支。
@@ -91,3 +91,4 @@ ROCprofiler 文档把 dispatch counting 与 device counting 明确区分：前�
 - [用户态跨进程 counter visibility protocol](../tcc_counter_visibility_01_protocol.md)
 - [counter visibility 02 结果分析](../tcc_counter_visibility_02_analysis.md)
 - [counter visibility confirmation 01 分析](../tcc_counter_visibility_confirm_01_analysis.md)
+- [counter visibility metadata run 02 分析](../tcc_counter_visibility_metadata_run_02_analysis.md)

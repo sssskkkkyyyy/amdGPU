@@ -298,7 +298,7 @@ int main(int argc, char** argv) {
     return 5;
   }
   output << "sample,epoch_ns,counter,record_index,dimensions,value,"
-            "record_id,dimension_query_status\n";
+            "record_id,dimension_query_status,dimension_zero_probe\n";
   std::ofstream ready(ready_path);
   ready << "ready\n";
   ready.close();
@@ -348,20 +348,29 @@ int main(int argc, char** argv) {
       }
       std::string dimensions = "none";
       std::string dimension_query_statuses = "none";
+      std::string dimension_zero_probes = "none";
       if (counter_id_status == ROCPROFILER_STATUS_SUCCESS) {
         auto found = g_counter_dimensions.find(counter_id.handle);
         if (found != g_counter_dimensions.end() && !found->second.empty()) {
           dimensions.clear();
           dimension_query_statuses.clear();
+          dimension_zero_probes.clear();
           for (size_t dimension_index = 0;
                dimension_index < found->second.size(); ++dimension_index) {
             size_t position = 0;
+            size_t zero_position = 0;
             const auto& dimension = found->second[dimension_index];
             const auto query_status = rocprofiler_query_record_dimension_position(
                 records[i].id, dimension.id, &position);
+            const auto zero_query_status =
+                rocprofiler_query_record_dimension_position(
+                    records[i].id,
+                    static_cast<rocprofiler_counter_dimension_id_t>(0),
+                    &zero_position);
             if (dimension_index) {
               dimensions += ';';
               dimension_query_statuses += ';';
+              dimension_zero_probes += ';';
             }
             dimensions += dimension.name + '=';
             if (query_status == ROCPROFILER_STATUS_SUCCESS) {
@@ -371,13 +380,18 @@ int main(int argc, char** argv) {
             }
             dimension_query_statuses += dimension.name + ':' +
                 std::to_string(static_cast<int>(query_status));
+            dimension_zero_probes += dimension.name + ':' +
+                std::to_string(static_cast<int>(zero_query_status)) + '=' +
+                (zero_query_status == ROCPROFILER_STATUS_SUCCESS
+                     ? std::to_string(zero_position)
+                     : std::string("error"));
           }
         }
       }
       output << sample << ',' << epoch_ns << ',' << name << ',' << i << ','
              << dimensions << ',' << records[i].counter_value << ','
              << static_cast<unsigned long long>(records[i].id) << ','
-             << dimension_query_statuses << '\n';
+             << dimension_query_statuses << ',' << dimension_zero_probes << '\n';
     }
     output.flush();
     ++sample;
