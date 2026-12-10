@@ -1,6 +1,7 @@
 #include <hip/hip_runtime.h>
 
 #include <rocprofiler-sdk/agent.h>
+#include <rocprofiler-sdk/buffer.h>
 #include <rocprofiler-sdk/counters.h>
 #include <rocprofiler-sdk/device_counting_service.h>
 #include <rocprofiler-sdk/profile_config.h>
@@ -26,6 +27,7 @@ namespace {
 
 rocprofiler_context_id_t g_context{};
 rocprofiler_agent_id_t g_agent{};
+rocprofiler_buffer_id_t g_buffer{};
 rocprofiler_profile_config_id_t g_profile{};
 bool g_context_started = false;
 int g_device_ordinal = 0;
@@ -50,6 +52,13 @@ void set_device_profile(
     rocprofiler_context_id_t context_id, rocprofiler_agent_id_t,
     rocprofiler_agent_set_profile_callback_t set_config, void*) {
   g_device_profile_status = set_config(context_id, g_profile);
+}
+
+void discard_buffer_records(rocprofiler_context_id_t, rocprofiler_buffer_id_t,
+                            rocprofiler_record_header_t**, size_t, void*,
+                            uint64_t) {
+  // Samples are written synchronously to output_records; the required SDK
+  // buffer is drained here to avoid retaining a second copy.
 }
 
 int tool_initialize(rocprofiler_client_finalize_t, void*) {
@@ -134,9 +143,14 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
     return 1;
   if (!check_status(rocprofiler_create_context(&g_context), "create context"))
     return 1;
-  rocprofiler_buffer_id_t no_buffer{};
+  if (!check_status(rocprofiler_create_buffer(
+                        g_context, 4 * 1024 * 1024, 2 * 1024 * 1024,
+                        ROCPROFILER_BUFFER_POLICY_LOSSLESS,
+                        discard_buffer_records, nullptr, &g_buffer),
+                    "create counter buffer"))
+    return 1;
   if (!check_status(rocprofiler_configure_device_counting_service(
-                        g_context, no_buffer, g_agent, set_device_profile,
+                        g_context, g_buffer, g_agent, set_device_profile,
                         nullptr),
                     "configure device counting"))
     return 1;
@@ -159,6 +173,11 @@ void tool_finalize(void*) {
   if (g_context_started) {
     rocprofiler_stop_context(g_context);
     g_context_started = false;
+  }
+  if (g_buffer.handle != 0) {
+    rocprofiler_flush_buffer(g_buffer);
+    rocprofiler_destroy_buffer(g_buffer);
+    g_buffer = {};
   }
   if (g_profile.handle != 0) rocprofiler_destroy_profile_config(g_profile);
 }

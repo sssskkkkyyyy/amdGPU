@@ -4,7 +4,7 @@
 
 已有 `tcc_counter_smoke_01` 证明普通用户可用 `rocprofv3` 采集自己被 profile 的 kernel 的 TCC dispatch counters；它没有证明 spy 能看到另一个进程的访问。本实验单独验证后者：**一个不发 GPU kernel 的普通用户 spy 进程，能否通过 ROCprofiler-SDK device counting service 读到同卡独立 victim 进程的 TCC 活动。**
 
-Spy 和 victim 是两个独立进程，各自只有自己的 allocation。Spy 直接调用 ROCprofiler-SDK device counting service；不使用 `sudo`、不通过 `rocprofv3 --pmc` dispatch 归因，也不启动自己的测量 kernel。程序同时记录有效 UID 和 `CapEff`，避免把“没有 sudo”误当成“没有额外 capability”。
+Spy 和 victim 是两个独立进程，各自只有自己的 allocation。Spy 直接调用 ROCprofiler-SDK device counting service；不使用 `sudo`、不通过 `rocprofv3 --pmc` dispatch 归因，也不启动自己的测量 kernel。程序创建 SDK 要求的计数缓冲区，同时从同步采样 API 取回记录；缓冲回调丢弃重复副本。程序同时记录有效 UID 和 `CapEff`，避免把“没有 sudo”误当成“没有额外 capability”。
 
 这是设备级计数器权限/可见性实验，不是隐蔽信道。设备级 counter 可能聚合整张 GPU 的工作，若成功也只证明 observer 能读出 victim-correlated device activity，不代表计数器能识别任意进程或恢复其地址。
 
