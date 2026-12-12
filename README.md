@@ -12,9 +12,9 @@
 
 三项研究问题的现有证据、阶段门与主张边界见[提案 v3](docs/proposals/amd_mi210_tcc_security_proposal_v3.md)。device counting 是设备级时间窗口计数，不是进程归属计数；当前结果只支持有 GPU 设备访问权限的普通账户在该设置中读取 victim-correlated 信号。
 
-### 下一步：密集确认 bit12，再验证私有 allocation 竞争
+### 当前优先推进计数器可观测性与访问模式基线
 
-低位扫描的探索批已完成。优先对 bit12 做预先限定的确认：`--residue-step 128 --residue-count 32 --bits 12`，保留 8 个完整 run 和每 run 两块 allocation，报告 run-level XOR-4 占比及观察到的 baseline ordinal 数。若关系仍稳定，再冻结地址对并推进 `tcc_private_counterblind_01`，检验共享 allocation 下的同组竞争效应能否迁移到两个进程各自的私有 allocation。结果解释边界与命令见[低位扫描分析](docs/tcc_low_address_bits_03_analysis.md)及[私有 allocation 协议](docs/tcc_private_counterblind_01_protocol.md)。counter 逐记录坐标诊断不阻塞这两个实验。
+按当前研究安排暂停低位扫描。locality_baseline_01 已完成 8 轮、240 次有效 dispatch。两种相同逻辑读取量的顺序，其 TCC_READ 仅差约 −0.072%，累计 TCC_BUSY 差约 +48.72%，profiler dispatch 时间差约 +44.35%。用 dispatch 时间归一化后差异约 +3.40%，旧 HIP event 分母得到的 +14.69% 需要保留计时口径说明。当前证据支持访问顺序相关差异，尚未定位到 L2 miss rate，也未证明跨进程 T/S 分类。下一步优先补充 L2 hit/miss 与 profiling 时长对照。见[完整分析及离线重分析命令](docs/locality_baseline_01_analysis.md)。下面保留已有映射和竞争实验记录供查阅。
 
 研究顺序调整为先逆向可观测的 MI210 微架构，再评估攻击。已知结构、未知问题、阶段门槛和当前 TCC 结果见 [MI210 微架构逆向路线](docs/mi210_microarchitecture_reverse_engineering.md)。
 

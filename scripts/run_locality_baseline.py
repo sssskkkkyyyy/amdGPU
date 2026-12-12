@@ -19,6 +19,15 @@ def collect(folder, order):
     if len(files) != 1:
         raise ValueError(f"Expected one profiler result, found {len(files)}")
     doc = json.loads(files[0].read_text())["rocprofiler-sdk-tool"][0]
+    with (folder / "times.csv").open() as f:
+        times = list(csv.DictReader(f))
+    return collect_records(doc, times, folder.name, order)
+
+
+def collect_records(doc, times, run_name, order):
+    """Join ordered application labels to dispatch records, including warmups."""
+    if len(order) != 33 or order[:3] != "TSC" or any(order.count(c) != 11 for c in "TSC"):
+        raise ValueError("Expected one warmup triplet and ten measured T/S/C triplets")
     names = {(x["agent_id"]["handle"], x["id"]["handle"]): x["name"]
              for x in doc["counters"] if "agent_id" in x}
     kernels = {x["kernel_id"]: (x.get("demangled_kernel_name") or x["kernel_name"])
@@ -29,8 +38,6 @@ def collect(folder, order):
         name = kernels.get(info["kernel_id"], "")
         if "locality_read" in name or "locality_compute" in name:
             events.append((info["dispatch_id"], name, info["agent_id"]["handle"], cb))
-    with (folder / "times.csv").open() as f:
-        times = list(csv.DictReader(f))
     if len(events) != len(order) or "".join(t["condition"] for t in times) != order:
         raise ValueError("Incomplete dispatch sequence")
     rows = []
@@ -40,7 +47,16 @@ def collect(folder, order):
         ms = float(t["elapsed_ms"])
         if not math.isfinite(ms) or ms <= 0:
             raise ValueError("Invalid elapsed time")
-        row = dict(run=folder.name, condition=t["condition"], ms=ms)
+        dispatch = cb["dispatch_data"]
+        start = int(dispatch["start_timestamp"])
+        end = int(dispatch["end_timestamp"])
+        if start <= 0 or end <= start:
+            raise ValueError("Invalid dispatch timestamp interval")
+        dispatch_us = (end - start) / 1000.0
+        row = dict(run=run_name, condition=t["condition"], ms=ms,
+                   dispatch_id=dispatch["dispatch_info"]["dispatch_id"],
+                   dispatch_start_ns=start, dispatch_end_ns=end,
+                   dispatch_us=dispatch_us, event_extra_us=ms * 1000 - dispatch_us)
         for metric in PMC:
             values = [float(r["value"]) for r in cb["records"]
                       if names.get((agent, r["counter_id"]["handle"])) == metric]
@@ -48,8 +64,55 @@ def collect(folder, order):
                 raise ValueError(f"Invalid {metric} records, count={len(values)}")
             row[metric] = sum(values)
         row["busy_per_ms"] = row["TCC_BUSY"] / ms
+        row["busy_per_dispatch_us"] = row["TCC_BUSY"] / dispatch_us
+        row["busy_per_read"] = (row["TCC_BUSY"] / row["TCC_READ"]
+                                if row["TCC_READ"] > 0 else None)
         rows.append(row)
     return rows[3:]  # discard the first triplet
+
+
+def summarize(data, out):
+    """Use whole-run medians as the repeat units. Keep both timing definitions."""
+    metrics = ("ms", "dispatch_us", "event_extra_us", *PMC, "busy_per_ms",
+               "busy_per_dispatch_us", "busy_per_read")
+    run_ids = sorted({r["run"] for r in data})
+    medians = []
+    for run_id in run_ids:
+        for c in "TSC":
+            rows = [r for r in data if r["run"] == run_id and r["condition"] == c]
+            if len(rows) != 10:
+                raise ValueError(f"Expected ten measured dispatches for {run_id}/{c}")
+            medians.append(dict(run=run_id, condition=c,
+                                **{m: median(r[m] for r in rows) for m in metrics
+                                   if all(r[m] is not None for r in rows)}))
+    for filename, rows in (("dispatches.csv", data), ("run_medians.csv", medians)):
+        with (out / filename).open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+    lines = [
+        "T = immediate per-thread reuse; S = per-thread full sweeps; C = compute",
+        f"Completed {len(run_ids)} runs; {len(data)} measured dispatches.",
+        "Statistics use whole-run medians; ten dispatches within each run are nested.",
+        "ms and busy_per_ms retain the original HIP-event definitions.",
+        "dispatch_us uses profiler end_timestamp minus start_timestamp in nanoseconds.",
+        "busy_per_dispatch_us is summed busy cycles per dispatch microsecond.",
+        "Neither normalized value is a utilization percentage or frequency correction.",
+        "busy_per_read is aggregate busy cycles divided by requests, not request latency.",
+        "event_extra_us is the timing interval difference; its source is unverified.",
+    ]
+    for metric in metrics:
+        groups = {c: [r.get(metric) for r in medians if r["condition"] == c] for c in "TSC"}
+        if any(v is None for values in groups.values() for v in values):
+            continue
+        diff = [s - t for s, t in zip(groups["S"], groups["T"])]
+        pct = [(s / t - 1) * 100 for s, t in zip(groups["S"], groups["T"]) if t]
+        line = metric + " " + " ".join(f"{c}={median(v):.9g}" for c,v in groups.items())
+        line += f" paired_delta={median(diff):.9g} positive_runs={sum(v > 0 for v in diff)}/{len(diff)}"
+        if len(pct) == len(diff):
+            line += f" paired_pct={median(pct):.6f} range_pct=[{min(pct):.6f},{max(pct):.6f}]"
+        lines.append(line)
+    (out / "analysis.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def run(args, out):
@@ -80,21 +143,7 @@ def run(args, out):
                            stdout=log, stderr=subprocess.STDOUT, check=True)
         data.extend(collect(folder, order))
         (folder / "complete.json").write_text('{"measured":30}')
-    with (out / "dispatches.csv").open("w", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=list(data[0]))
-        writer.writeheader()
-        writer.writerows(data)
-    lines = ["T = tile reuse, S = full sweeps, C = compute reference",
-             "Median over 8 run medians. S-T is paired within each run.",
-             "busy_per_ms uses profiled HIP event time, not a utilization percentage."]
-    for metric in ("ms", *PMC, "busy_per_ms"):
-        groups = {c: [median(r[metric] for r in data if r["condition"] == c
-                             and r["run"] == run_id)
-                      for run_id in sorted({r["run"] for r in data})] for c in "TSC"}
-        diff = [s - t for s, t in zip(groups["S"], groups["T"])]
-        lines.append(metric + " " + " ".join(f"{c}={median(v):.6g}" for c,v in groups.items())
-                     + f" S-T={median(diff):.6g} paired_deltas={diff}")
-    (out / "analysis.txt").write_text("\n".join(lines) + "\n")
+    summarize(data, out)
     (out / "complete.json").write_text('{"runs":8,"measured":240}')
 
 
