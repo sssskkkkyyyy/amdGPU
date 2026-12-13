@@ -46,7 +46,8 @@ Condition parse_condition(const std::string& token) {
     const unsigned slot = static_cast<unsigned>(std::stoul(token.substr(1)));
     if (slot >= 32) throw std::runtime_error("Offset index must be 0..31: " + token);
     const unsigned byte_offset = token[0] == 'I' ? slot * 4u : slot * 128u;
-    return {token[0], slot, byte_offset / sizeof(uint32_t), token};
+    return {token[0], slot,
+            static_cast<unsigned>(byte_offset / sizeof(uint32_t)), token};
 }
 
 unsigned grid_for(unsigned elements) { return elements / kBlock; }
