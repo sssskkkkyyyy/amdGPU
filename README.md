@@ -594,6 +594,39 @@ test -f results/tcc_request_granularity_02.tar.gz && echo ARCHIVE_READY
 
 02 结果分析见 [tcc_request_granularity_02_analysis.md](docs/tcc_request_granularity_02_analysis.md)。主要观察是地址步长改变 TCC 请求数和 busy-cycle 总量；同地址原子计数也明显低于独立地址原子。数据与“请求合并/地址分布值得继续追查”一致，但还没有确认映射函数或合并发生的硬件层级。
 
+## TCC 计数器操作数斜率校准（tcc_counter_semantics_02）
+
+前两批已比较读、热点读、写、不同地址原子、同地址原子与地址步长。本批固定相邻地址相隔 128B，重点改变每个 dispatch 的逻辑操作数（1/32/256/4,096/65,536/262,144），并让读、写、不同地址原子、同址原子和寄存器控制共用同一个 kernel code object。每个条件在同一个 profiler 执行内随机顺序重复四次，目标 dispatch 前运行独立 64 MiB scrub kernel。这样可观察 `TCC_READ/TCC_REQ/TCC_BUSY` 是否随操作数增长，并用 `TCC_WRITE/TCC_ATOMIC/TCC_HIT/TCC_MISS` 交叉核对。
+
+共 8 次独立重复、3 组 profiler counter、30 个操作/操作数条件、每条件 4 轮，即 2,880 个测量 dispatch，另有同数目的 scrub dispatch。归档分析会输出同操作数 `C` 控制的配对差值；差值是校准对照，不假设硬件计数严格可加。
+
+服务器运行：
+
+```bash
+git -c http.version=HTTP/1.1 pull --ff-only
+git log -1 --oneline
+python3 scripts/run_tcc_counter_semantics_02.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261221 --timeout 1200 \
+  --out results/tcc_counter_semantics_02 --plan-only
+nohup python3 -u scripts/run_tcc_counter_semantics_02.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261221 --timeout 1200 \
+  --out results/tcc_counter_semantics_02 \
+  > results/tcc_counter_semantics_02.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_counter_semantics_02.pid
+```
+
+运行状态与结束检查：
+
+```bash
+tail -n 30 results/tcc_counter_semantics_02.console.log
+find results/tcc_counter_semantics_02 -name complete.json -type f | wc -l
+pgrep -af 'run_tcc_counter_semantics_02.py|rocprofv3|tcc_counter_semantics_probe'
+test -f results/tcc_counter_semantics_02/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_counter_semantics_02.tar.gz && echo ARCHIVE_READY
+```
+
+成功应有 28 个 `complete.json`，顶层记录 2,880 个测量 dispatch。完成后发送 `results/tcc_counter_semantics_02.tar.gz`；若失败或中断，也发送部分归档和 `tail -n 100 results/tcc_counter_semantics_02.console.log`。协议和解释边界见 [tcc_counter_semantics_02_protocol.md](docs/tcc_counter_semantics_02_protocol.md)。
+
 ## TCC 实例响应与 128B 对齐偏移（tcc_instance_offset_01）
 
 本轮固定每个 dispatch 为 262,144 次同地址 atomicAdd，并在每次测量前运行 64 MiB scrub。`I0..I31` 扫描同一 128B 区域内的 word offset；`L0..L31` 扫描每隔 128B 的地址。每个被测地址都写入实际 device address，并保留 32 项 TCC counter 向量。这样可以判断偏移是否改变 ordinal 响应分布，同时避免把没有物理标签的 ordinal 误称为 TCC 编号。
