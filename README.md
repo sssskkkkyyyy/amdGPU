@@ -592,6 +592,39 @@ test -f results/tcc_request_granularity_02.tar.gz && echo ARCHIVE_READY
 完成后发送 `results/tcc_request_granularity_02.tar.gz`；若未完成，发送部分归档和
 `tail -n 80 results/tcc_request_granularity_02.console.log`。
 
+02 结果分析见 [tcc_request_granularity_02_analysis.md](docs/tcc_request_granularity_02_analysis.md)。主要观察是地址步长改变 TCC 请求数和 busy-cycle 总量；同地址原子计数也明显低于独立地址原子。数据与“请求合并/地址分布值得继续追查”一致，但还没有确认映射函数或合并发生的硬件层级。
+
+## TCC 实例响应与 128B 对齐偏移（tcc_instance_offset_01）
+
+本轮固定每个 dispatch 为 262,144 次同地址 atomicAdd，并在每次测量前运行 64 MiB scrub。`I0..I31` 扫描同一 128B 区域内的 word offset；`L0..L31` 扫描每隔 128B 的地址。每个被测地址都写入实际 device address，并保留 32 项 TCC counter 向量。这样可以判断偏移是否改变 ordinal 响应分布，同时避免把没有物理标签的 ordinal 误称为 TCC 编号。
+
+服务器运行：
+
+```bash
+git pull --ff-only
+git log -1 --oneline
+python3 scripts/run_tcc_instance_offset_probe.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261216 \
+  --out results/tcc_instance_offset_01 --plan-only
+nohup python3 -u scripts/run_tcc_instance_offset_probe.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261216 \
+  --out results/tcc_instance_offset_01 \
+  > results/tcc_instance_offset_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_instance_offset_01.pid
+```
+
+运行状态与结束检查：
+
+```bash
+tail -n 30 results/tcc_instance_offset_01.console.log
+find results/tcc_instance_offset_01 -name complete.json -type f | wc -l
+pgrep -af 'run_tcc_instance_offset_probe.py|rocprofv3|tcc_instance_offset_probe'
+test -f results/tcc_instance_offset_01/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_instance_offset_01.tar.gz && echo ARCHIVE_READY
+```
+
+完整运行应有 16 个 profile task 完成，`complete.json` 文件计数为 19（含 2 个 preflight 和顶层完成文件），顶层记录 4096 个测量 dispatch。完成后发送 `results/tcc_instance_offset_01.tar.gz`；若未完成，也发送当前部分归档和 `tail -n 80 results/tcc_instance_offset_01.console.log`。
+
 ## Git 与远程仓库
 
 先在 GitHub/GitLab/Gitee 上建立空仓库（不要自动添加 README），复制 SSH 或 HTTPS 地址。
