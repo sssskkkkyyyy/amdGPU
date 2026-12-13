@@ -627,6 +627,44 @@ test -f results/tcc_counter_semantics_02.tar.gz && echo ARCHIVE_READY
 
 成功应有 28 个 `complete.json`，顶层记录 2,880 个测量 dispatch。完成后发送 `results/tcc_counter_semantics_02.tar.gz`；若失败或中断，也发送部分归档和 `tail -n 100 results/tcc_counter_semantics_02.console.log`。协议和解释边界见 [tcc_counter_semantics_02_protocol.md](docs/tcc_counter_semantics_02_protocol.md)。
 
+## 同进程与跨进程的 TCC 计数器对照（tcc_counter_scope_01）
+
+之前的跨进程实验由一个进程调用 ROCprofiler device-counting API，另一个进程发起 GPU 访存。`rocprofv3` 单进程 dispatch profiling 不能作为严格对照，因为它使用不同的计数器采集路径和时间窗口。本实验在两种拓扑中使用同一 device-counting sampler、同一组 `TCC_READ/TCC_REQ/TCC_BUSY`、同一读 kernel 和相同的随机 active/idle 时隙：
+
+- `local_read_t`：计数器采样进程同时在工作线程中执行读 kernel；`local_sham` 保留同进程结构和时隙，但不发 kernel。
+- `cross_read_t`：sampler 不发 kernel，另一个 HIP 进程执行相同读 kernel；`cross_sham` 启动独立 sham 进程但不发 kernel。
+
+每个重复编号在四种条件中共享同一随机时隙序列，运行顺序整体随机化；默认 8 个匹配重复、每次 32 个 500 ms 时隙，总计 32 runs、约 8.5 分钟。主要比较完整 run 的 active-minus-idle 计数变化：先比较每种拓扑的 read_t 与 sham，再比较两种拓扑的差中之差。样本和时隙都不作为独立重复。所有计数按 SDK 返回的实例求设备总和；该实验不验证 ordinal 与物理 TCC 编号的对应关系。
+
+服务器运行：
+
+```bash
+git -c http.version=HTTP/1.1 pull --ff-only
+git log -1 --oneline
+python3 scripts/run_tcc_counter_scope_control.py \
+  --device 0 --runs 8 --slots 32 --slot-ms 500 --period-ms 100 \
+  --working-set-mib 64 --seed 20261217 \
+  --out results/tcc_counter_scope_01 --plan-only
+nohup python3 -u scripts/run_tcc_counter_scope_control.py \
+  --device 0 --runs 8 --slots 32 --slot-ms 500 --period-ms 100 \
+  --working-set-mib 64 --seed 20261217 \
+  --out results/tcc_counter_scope_01 \
+  > results/tcc_counter_scope_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_counter_scope_01.pid
+```
+
+查看进度和是否完成：
+
+```bash
+tail -n 30 results/tcc_counter_scope_01.console.log
+find results/tcc_counter_scope_01 -mindepth 2 -maxdepth 2 -name complete.json -type f | wc -l
+pgrep -af 'run_tcc_counter_scope_control.py|tcc_device_counter_probe|tcc_counter_victim'
+test -f results/tcc_counter_scope_01/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_counter_scope_01.tar.gz && echo ARCHIVE_READY
+```
+
+完整时应有 32 个 run-level `complete.json`。结束后发送 `results/tcc_counter_scope_01.tar.gz`，若失败则发送部分归档和 `tail -n 100 results/tcc_counter_scope_01.console.log`。
+
 ## TCC 实例响应与 128B 对齐偏移（tcc_instance_offset_01）
 
 本轮固定每个 dispatch 为 262,144 次同地址 atomicAdd，并在每次测量前运行 64 MiB scrub。`I0..I31` 扫描同一 128B 区域内的 word offset；`L0..L31` 扫描每隔 128B 的地址。每个被测地址都写入实际 device address，并保留 32 项 TCC counter 向量。这样可以判断偏移是否改变 ordinal 响应分布，同时避免把没有物理标签的 ordinal 误称为 TCC 编号。

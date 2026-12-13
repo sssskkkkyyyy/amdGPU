@@ -9,11 +9,15 @@
 #include <rocprofiler-sdk/rocprofiler.h>
 
 #include <cerrno>
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <set>
@@ -37,6 +41,10 @@ struct CounterDimension {
   std::string name;
   rocprofiler_counter_dimension_id_t id{};
   size_t instance_size{};
+};
+struct WorkSlot {
+  std::string label;
+  double seconds = 0.0;
 };
 std::map<uint64_t, std::vector<CounterDimension>> g_counter_dimensions;
 std::string g_init_error;
@@ -236,6 +244,102 @@ void write_capabilities(std::ostream& out) {
   }
 }
 
+__global__ void scope_read_working_set(const volatile uint32_t* input,
+                                       uint64_t* partial, size_t elements) {
+  const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
+  uint64_t sum = 0;
+  // Match the existing read_t victim: four reads of each address before
+  // advancing, followed by the same reduction/store traffic.
+  for (size_t i = tid; i < elements; i += stride)
+    for (int pass = 0; pass < 4; ++pass) sum += input[i];
+  __shared__ uint64_t block_sum[256];
+  block_sum[threadIdx.x] = sum;
+  __syncthreads();
+  for (unsigned int offset = blockDim.x / 2; offset > 0; offset >>= 1) {
+    if (threadIdx.x < offset)
+      block_sum[threadIdx.x] += block_sum[threadIdx.x + offset];
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) partial[blockIdx.x] = block_sum[0];
+}
+
+bool read_work_schedule(const std::string& path, std::vector<WorkSlot>& slots) {
+  std::ifstream input(path);
+  if (!input) return false;
+  std::string line;
+  std::getline(input, line);
+  while (std::getline(input, line)) {
+    const auto first = line.find(',');
+    const auto second = first == std::string::npos
+                            ? std::string::npos : line.find(',', first + 1);
+    if (first == std::string::npos || second == std::string::npos) continue;
+    const auto third = line.find(',', second + 1);
+    const std::string label = line.substr(first + 1, second - first - 1);
+    const std::string seconds = line.substr(
+        second + 1, third == std::string::npos ? std::string::npos
+                                               : third - second - 1);
+    const double duration = std::atof(seconds.c_str());
+    if ((label != "active" && label != "idle") || duration <= 0.0) return false;
+    slots.push_back({label, duration});
+  }
+  return !slots.empty();
+}
+
+void run_local_workload(int device, const std::string& mode,
+                        const std::vector<WorkSlot>& slots, double start_epoch,
+                        uint32_t* input, uint64_t* partial, size_t elements,
+                        unsigned int blocks, const std::string& log_path,
+                        std::atomic<int>& worker_status) {
+  if (hipSetDevice(device) != hipSuccess) {
+    worker_status.store(1);
+    return;
+  }
+  std::ofstream log(log_path, std::ios::out | std::ios::trunc);
+  if (!log) {
+    worker_status.store(2);
+    return;
+  }
+  log << "slot,label,mode,begin_epoch_ns,end_epoch_ns,kernel_dispatches\n";
+  const auto epoch = std::chrono::system_clock::time_point(
+      std::chrono::duration_cast<std::chrono::system_clock::duration>(
+          std::chrono::duration<double>(start_epoch)));
+  std::this_thread::sleep_until(epoch);
+  auto slot_start = epoch;
+  constexpr unsigned int kThreads = 256;
+  for (size_t i = 0; i < slots.size(); ++i) {
+    const auto slot_end = slot_start + std::chrono::duration_cast<
+        std::chrono::system_clock::duration>(
+            std::chrono::duration<double>(slots[i].seconds));
+    std::this_thread::sleep_until(slot_start);
+    const auto begin = std::chrono::system_clock::now();
+    uint64_t dispatches = 0;
+    if (mode == "read_t" && slots[i].label == "active") {
+      do {
+        hipLaunchKernelGGL(scope_read_working_set, dim3(blocks), dim3(kThreads),
+                           0, 0, input, partial, elements);
+        if (hipGetLastError() != hipSuccess ||
+            hipDeviceSynchronize() != hipSuccess) {
+          worker_status.store(3);
+          return;
+        }
+        ++dispatches;
+      } while (std::chrono::system_clock::now() < slot_end);
+    } else {
+      std::this_thread::sleep_until(slot_end);
+    }
+    const auto finish = std::chrono::system_clock::now();
+    const auto begin_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              begin.time_since_epoch()).count();
+    const auto end_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            finish.time_since_epoch()).count();
+    log << i << ',' << slots[i].label << ',' << mode << ',' << begin_ns << ','
+        << end_ns << ',' << dispatches << '\n';
+    log.flush();
+    slot_start = slot_end;
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -245,6 +349,10 @@ int main(int argc, char** argv) {
   std::string output_path;
   std::string ready_path;
   std::string start_path;
+  std::string local_mode;
+  std::string schedule_path;
+  std::string work_log_path;
+  size_t working_set_bytes = 64ull * 1024 * 1024;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg == "--device" && i + 1 < argc) device = std::atoi(argv[++i]);
@@ -253,16 +361,31 @@ int main(int argc, char** argv) {
     else if (arg == "--out" && i + 1 < argc) output_path = argv[++i];
     else if (arg == "--ready-file" && i + 1 < argc) ready_path = argv[++i];
     else if (arg == "--start-file" && i + 1 < argc) start_path = argv[++i];
+    else if (arg == "--local-mode" && i + 1 < argc) local_mode = argv[++i];
+    else if (arg == "--schedule" && i + 1 < argc) schedule_path = argv[++i];
+    else if (arg == "--work-log" && i + 1 < argc) work_log_path = argv[++i];
+    else if (arg == "--working-set-bytes" && i + 1 < argc)
+      working_set_bytes = std::strtoull(argv[++i], nullptr, 10);
     else {
       std::fprintf(stderr,
                    "usage: %s --device N --seconds S --period-ms MS --out CSV "
-                   "--ready-file PATH --start-file PATH\n", argv[0]);
+                   "--ready-file PATH --start-file PATH "
+                   "[--local-mode read_t|sham --schedule CSV --work-log CSV "
+                   "--working-set-bytes N]\n", argv[0]);
       return 2;
     }
   }
   if (device < 0 || seconds <= 0.0 || period_ms < 10 || output_path.empty() ||
       ready_path.empty() || start_path.empty()) {
     std::fprintf(stderr, "ERROR: invalid or missing argument\n");
+    return 2;
+  }
+  if (!local_mode.empty() &&
+      ((local_mode != "read_t" && local_mode != "sham") ||
+       schedule_path.empty() || work_log_path.empty() ||
+       working_set_bytes < (1ull << 20) || working_set_bytes > (64ull << 20) ||
+       (working_set_bytes & (working_set_bytes - 1)))) {
+    std::fprintf(stderr, "ERROR: invalid local workload options\n");
     return 2;
   }
   g_device_ordinal = device;
@@ -292,6 +415,31 @@ int main(int argc, char** argv) {
     return 4;
   }
 
+  std::vector<WorkSlot> work_slots;
+  uint32_t* local_input = nullptr;
+  uint64_t* local_partial = nullptr;
+  size_t local_elements = 0;
+  unsigned int local_blocks = 0;
+  if (!local_mode.empty()) {
+    if (!read_work_schedule(schedule_path, work_slots)) {
+      std::fprintf(stderr, "ERROR: cannot read local schedule %s\n",
+                   schedule_path.c_str());
+      return 2;
+    }
+    constexpr unsigned int kThreads = 256;
+    local_elements = working_set_bytes / sizeof(uint32_t);
+    local_blocks = static_cast<unsigned int>(std::min<size_t>(
+        (local_elements + kThreads - 1) / kThreads, 4096));
+    if (hipMalloc(&local_input, working_set_bytes) != hipSuccess ||
+        hipMalloc(&local_partial, local_blocks * sizeof(uint64_t)) != hipSuccess ||
+        hipMemset(local_input, 1, working_set_bytes) != hipSuccess ||
+        hipMemset(local_partial, 0, local_blocks * sizeof(uint64_t)) != hipSuccess ||
+        hipDeviceSynchronize() != hipSuccess) {
+      std::fprintf(stderr, "ERROR: local workload allocation/init failed\n");
+      return 4;
+    }
+  }
+
   std::ofstream output(output_path, std::ios::out | std::ios::trunc);
   if (!output) {
     std::fprintf(stderr, "ERROR: cannot open output CSV: %s\n", output_path.c_str());
@@ -312,6 +460,15 @@ int main(int argc, char** argv) {
                                 std::chrono::system_clock::duration>(
                                 std::chrono::duration<double>(seconds));
 
+  std::atomic<int> worker_status{0};
+  std::thread local_worker;
+  if (!local_mode.empty()) {
+    local_worker = std::thread(run_local_workload, device, local_mode,
+                               std::cref(work_slots), start_epoch, local_input,
+                               local_partial, local_elements, local_blocks,
+                               work_log_path, std::ref(worker_status));
+  }
+
   std::vector<rocprofiler_record_counter_t> records(256);
   uint64_t sample = 0;
   while (std::chrono::system_clock::now() < end) {
@@ -328,6 +485,9 @@ int main(int argc, char** argv) {
                    static_cast<unsigned long long>(sample),
                    static_cast<int>(status));
       output.flush();
+      if (local_worker.joinable()) local_worker.join();
+      if (local_partial) hipFree(local_partial);
+      if (local_input) hipFree(local_input);
       return 6;
     }
     for (size_t i = 0; i < record_count; ++i) {
@@ -397,6 +557,14 @@ int main(int argc, char** argv) {
     ++sample;
     std::this_thread::sleep_for(std::chrono::milliseconds(period_ms));
   }
+  if (local_worker.joinable()) local_worker.join();
+  if (worker_status.load() != 0) {
+    std::fprintf(stderr, "ERROR: local workload thread failed status=%d\n",
+                 worker_status.load());
+    return 7;
+  }
+  if (local_partial) hipFree(local_partial);
+  if (local_input) hipFree(local_input);
   std::fprintf(stderr, "status=complete samples=%llu\n",
                static_cast<unsigned long long>(sample));
   return 0;
