@@ -255,10 +255,9 @@ def summarize(out: Path, all_rows: list[dict], warnings: list[str]) -> None:
                                     "dominant_ordinal": dominant,
                                     "winner_stability_within_run": stability}
                                    for i in range(32))
-            if counter == "TCC_REQ":
-                row["TCC_REQ_dominant_ordinal"] = dominant
-                row["TCC_REQ_dominant_share"] = vector[dominant] / total if total else 0.0
-                row["TCC_REQ_active_instances"] = sum(value > 0 for value in vector)
+            row[counter + "_dominant_ordinal"] = dominant
+            row[counter + "_dominant_share"] = vector[dominant] / total if total else 0.0
+            row[counter + "_active_instances"] = sum(value > 0 for value in vector)
         per_run.append(row)
     write_csv(out / "run_summary.csv", [
         {key: value for key, value in row.items() if not isinstance(value, list)}
@@ -283,16 +282,19 @@ def summarize(out: Path, all_rows: list[dict], warnings: list[str]) -> None:
 
     for mode, repeat in sorted({(r["mode"], r["repeat"]) for r in per_run}):
         subset = [row for row in per_run if row["mode"] == mode and row["repeat"] == repeat]
+        ordinal_counter = "TCC_REQ" if mode == "traffic" else "TCC_HIT"
         for prefix, region in (("I", "within_128B_line"), ("L", "128B_line_step")):
             selected = [row for row in subset if row["region"] == region]
             if selected:
-                distinct = len({row["TCC_REQ_dominant_ordinal"] for row in selected})
-                share = statistics.median(row["TCC_REQ_dominant_share"] for row in selected)
-                lines.append(f"ordinal_spread mode={mode} repeat={repeat} region={prefix} conditions={len(selected)} distinct_winners={distinct} median_REQ_dominant_share={share:.6f}")
+                ordinal_key = ordinal_counter + "_dominant_ordinal"
+                share_key = ordinal_counter + "_dominant_share"
+                distinct = len({row[ordinal_key] for row in selected})
+                share = statistics.median(row[share_key] for row in selected)
+                lines.append(f"ordinal_spread mode={mode} counter={ordinal_counter} repeat={repeat} region={prefix} conditions={len(selected)} distinct_winners={distinct} median_dominant_share={share:.6f}")
         for condition in ("I0", "I1", "I31", "L0", "L1", "L31"):
             row = next((item for item in subset if item["condition"] == condition), None)
             if row:
-                lines.append(f"  {condition} byte_offset={row['byte_offset']} base=0x{row['device_base']:x} req_winner={row.get('TCC_REQ_dominant_ordinal')} share={row.get('TCC_REQ_dominant_share', 0):.6f} req_total={row.get('TCC_REQ')}")
+                lines.append(f"  {condition} byte_offset={row['byte_offset']} base=0x{row['device_base']:x} {ordinal_counter}_winner={row.get(ordinal_counter + '_dominant_ordinal')} share={row.get(ordinal_counter + '_dominant_share', 0):.6f} counter_total={row.get(ordinal_counter)}")
     (out / "analysis.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -308,10 +310,12 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--analyze-only", action="store_true",
+                        help="rebuild summaries and archive from completed task rows; do not compile or run HIP")
     args = parser.parse_args()
     if args.device < 0 or args.repeats < 2 or args.rounds < 1 or args.timeout < 30:
         parser.error("device >= 0, repeats >= 2, rounds >= 1, timeout >= 30 required")
-    if os.name != "posix" and not args.plan_only:
+    if os.name != "posix" and not args.plan_only and not args.analyze_only:
         parser.error("Experiment execution requires the Linux ROCm server; --plan-only is platform-independent")
     total_per_profile = len(CONDITIONS) * args.rounds
     if args.plan_only:
@@ -328,6 +332,57 @@ def main() -> int:
     if out == ROOT or ROOT not in out.parents:
         parser.error("--out must be a child of the repository")
     archive = Path(str(out) + ".tar.gz")
+    if args.analyze_only:
+        if not out.is_dir() or not (out / "plan.json").exists():
+            parser.error(f"analysis input must be an existing campaign directory with plan.json: {out}")
+        status = 1
+        try:
+            tasks = json.loads((out / "plan.json").read_text(encoding="utf-8"))
+            all_rows = []
+            failed = []
+            for task in tasks:
+                folder = out / task["id"]
+                rows_path = folder / "rows.json"
+                if not (folder / "complete.json").exists() or not rows_path.exists():
+                    failed.append(task["id"])
+                    continue
+                all_rows.extend(json.loads(rows_path.read_text(encoding="utf-8")))
+
+            warnings = []
+            for profile_log in out.rglob("profile.log"):
+                log_text = profile_log.read_text(encoding="utf-8", errors="replace")
+                for marker in ("SYS_PERFMON", "not permitted", "permission denied", "lock failed"):
+                    if marker.lower() in log_text.lower():
+                        warnings.append(f"{profile_log.parent.relative_to(out)}: profiler log contains {marker}")
+            warnings = sorted(set(warnings))
+            write_csv(out / "all_dispatches.csv", all_rows)
+            summarize(out, all_rows, warnings)
+            write_json(out / "failed_tasks.json", failed)
+            if failed:
+                (out / "complete.json").unlink(missing_ok=True)
+            else:
+                config = json.loads((out / "config.json").read_text(encoding="utf-8"))
+                write_json(out / "complete.json", {
+                    "tasks": len(tasks), "repeats": config["repeats"],
+                    "rounds_per_condition": config["rounds"],
+                    "measured_dispatches": len(all_rows),
+                    "analysis_rebuilt_from_saved_rows": True,
+                })
+                (out / "error.json").unlink(missing_ok=True)
+                status = 0
+        except Exception as exc:
+            write_json(out / "error.json", {"error": str(exc)})
+            print(f"ANALYSIS_ERROR: {exc}", file=sys.stderr, flush=True)
+        finally:
+            temporary = Path(str(archive) + ".tmp")
+            with tarfile.open(temporary, "w:gz") as stream:
+                stream.add(out, arcname=out.name,
+                           filter=lambda member: None if member.name.endswith("/tcc_instance_offset_probe") else member)
+            temporary.replace(archive)
+        print(f"{'Analysis complete' if status == 0 else 'Analysis partial'}: {out}", flush=True)
+        print(f"Archive: {archive}", flush=True)
+        return status
+
     if out.exists() and not args.resume:
         parser.error(f"output exists; choose a new directory or pass --resume: {out}")
     if archive.exists() and not args.resume:

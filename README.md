@@ -625,6 +625,27 @@ test -f results/tcc_instance_offset_01.tar.gz && echo ARCHIVE_READY
 
 完整运行应有 16 个 profile task 完成，`complete.json` 文件计数为 19（含 2 个 preflight 和顶层完成文件），顶层记录 4096 个测量 dispatch。完成后发送 `results/tcc_instance_offset_01.tar.gz`；若未完成，也发送当前部分归档和 `tail -n 80 results/tcc_instance_offset_01.console.log`。
 
+### 从现有 tcc_instance_offset_02 结果重建汇总
+
+`tcc_instance_offset_02` 的 16 个 profiling task 已全部完成，但旧汇总逻辑在 cache profile 查找不存在的 `TCC_REQ` 字段时报错。修复后可只重建汇总，不会重新编译或运行 GPU：
+
+```bash
+git pull --ff-only
+git log -1 --oneline
+python3 scripts/run_tcc_instance_offset_probe.py \
+  --out results/tcc_instance_offset_02 --analyze-only
+```
+
+检查顶层 `complete.json` 和 `analysis.txt` 是否生成：
+
+```bash
+test -f results/tcc_instance_offset_02/complete.json && echo ANALYSIS_COMPLETE
+cat results/tcc_instance_offset_02/analysis.txt
+test -f results/tcc_instance_offset_02.tar.gz && echo ARCHIVE_READY
+```
+
+完成后发送重建后的 `results/tcc_instance_offset_02.tar.gz`。初步结果记录在 [tcc_instance_offset_02_analysis.md](docs/tcc_instance_offset_02_analysis.md)。
+
 ## Git 与远程仓库
 
 先在 GitHub/GitLab/Gitee 上建立空仓库（不要自动添加 README），复制 SSH 或 HTTPS 地址。
