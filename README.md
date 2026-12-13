@@ -679,6 +679,44 @@ test -f results/tcc_offset_phase_01.tar.gz && echo ARCHIVE_READY
 
 完整运行应有 19 个 `complete.json`，顶层完成文件记录 16,384 个测量 dispatch。结果归档会包含 `phase_mapping.csv`、`instance_vectors.csv`、`run_summary.csv` 和 `analysis.txt`。完成后发送 `results/tcc_offset_phase_01.tar.gz`；若未完成，也发送部分归档和 `tail -n 100 results/tcc_offset_phase_01.console.log`。
 
+## TCC 高位地址 bit 翻转扫描（tcc_offset_highbit_01）
+
+`tcc_offset_phase_01` 中 256B 步进的 32 个地址在 8KiB 后重复；同一 256B 块内改变 64B phase 没有改变主导 ordinal。下一步固定地址低 13 bit 和块内 chunk，只翻转绝对 device address 的 bit 13–19：H0 是基线，H1–H7 分别 XOR 单个位。程序在 64 MiB 分配区内选 1 MiB 对齐的内部锚点，使上、下方向的 XOR 地址都落在分配区；每个目标 dispatch 对单一地址执行 262,144 次 atomicAdd，前面运行独立 64 MiB scrub kernel。
+
+8 次独立 profiler 执行重复、每种条件 4 轮随机顺序、256 个 bit/chunk 条件、traffic/cache 两组，共计 16,384 个测量 dispatch，另加同数目的 scrub dispatch。每个 profiler 执行约 2,048 次 kernel launch，整轮通常需要较长时间。
+
+服务器上更新代码并查看计划：
+
+```bash
+git -c http.version=HTTP/1.1 pull --ff-only
+git log -1 --oneline
+python3 scripts/run_tcc_offset_highbit_probe.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261220 --timeout 1200 \
+  --out results/tcc_offset_highbit_01 --plan-only
+```
+
+正式运行：
+
+```bash
+nohup python3 -u scripts/run_tcc_offset_highbit_probe.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261220 --timeout 1200 \
+  --out results/tcc_offset_highbit_01 \
+  > results/tcc_offset_highbit_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_offset_highbit_01.pid
+```
+
+查看是否仍在运行以及是否完整结束：
+
+```bash
+tail -n 30 results/tcc_offset_highbit_01.console.log
+find results/tcc_offset_highbit_01 -name complete.json -type f | wc -l
+pgrep -af 'run_tcc_offset_highbit_probe.py|rocprofv3|tcc_offset_highbit_probe'
+test -f results/tcc_offset_highbit_01/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_offset_highbit_01.tar.gz && echo ARCHIVE_READY
+```
+
+完整结果应有 19 个 `complete.json`，顶层记录 16,384 个测量 dispatch。归档包含 `highbit_mapping.csv`、`instance_vectors.csv`、`run_summary.csv` 和 `analysis.txt`。完成后发送 `results/tcc_offset_highbit_01.tar.gz`；若失败或中断，也发送当前 `.tar.gz` 和 `tail -n 100 results/tcc_offset_highbit_01.console.log`。阶段结果解释见 [tcc_offset_phase_01_analysis.md](docs/tcc_offset_phase_01_analysis.md)。
+
 ## Git 与远程仓库
 
 先在 GitHub/GitLab/Gitee 上建立空仓库（不要自动添加 README），复制 SSH 或 HTTPS 地址。
