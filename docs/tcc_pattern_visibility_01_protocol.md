@@ -2,7 +2,7 @@
 
 This campaign tests whether a separate device counter sampler can distinguish two synthetic victim access patterns on the same MI210. All processes are run under the current account and GPU allocation. It does not test cross-user isolation.
 
-The victim runs in randomized 500 ms active/idle slots. `read_t` immediately rereads each address four times before advancing. `read_s` scans the working set before reusing addresses. Each active kernel reads the full selected working set four times. The 1 MiB negative control has one tile, so the effective address order is the same for both kernels. The sham process follows the same timing schedule but launches no kernels. Every run uses separate victim and sampler processes and independent GPU allocations.
+The victim runs in randomized 500 ms active/idle slots. `read_t` immediately rereads each address four times before advancing. `read_s` scans the working set before reusing addresses. Each active kernel reads the full selected working set four times. The 1 MiB condition uses a common kernel instruction path for both labels, giving an exact pattern negative control. The sham process follows the same timing schedule but launches no kernels. Every run uses separate victim and sampler processes and independent GPU allocations.
 
 The campaign has 8 complete process runs per pattern and working set. It profiles 1, 16 and 64 MiB for `read_t`, `read_s` and sham, totaling 72 runs and at least 19.2 minutes of scheduled slots, plus process startup and counter sampling. GPU 0 should remain free of other profiling jobs. Results are archived even if a run fails.
 

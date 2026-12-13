@@ -18,7 +18,11 @@ __global__ void read_working_set(const volatile uint32_t* input, uint64_t* parti
   const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
   uint64_t sum = 0;
-  if (pattern == 0) {
+  // At 1 MiB, there is exactly one input word per thread. Use one common
+  // instruction path for both labels as a pattern negative control.
+  if (elements == (1u << 18)) {
+    for (int pass = 0; pass < passes; ++pass) sum += input[tid];
+  } else if (pattern == 0) {
     for (int pass = 0; pass < passes; ++pass)
       for (size_t i = tid; i < elements; i += stride) sum += input[i];
   } else {

@@ -129,6 +129,62 @@ def summarize(run_rows: list[dict]) -> list[dict]:
     return summary
 
 
+def summarize_patterns(run_rows: list[dict]) -> list[dict]:
+    """Compare active-slot features across independent victim processes."""
+    values: dict[str, dict[str, list[float]]] = {}
+    for row in run_rows:
+        if row["counter"] != "TCC_BUSY" or row["feature"] != "positive_delta":
+            continue
+        condition = row["condition"]
+        if condition not in ("read_t", "read_s", "sham"):
+            continue
+        size = str(row["working_set_mib"])
+        values.setdefault(size, {}).setdefault(condition, []).append(
+            float(row["active_median"]))
+    output = []
+    for size, groups in sorted(values.items(), key=lambda item: int(item[0])):
+        t = groups.get("read_t", [])
+        s = groups.get("read_s", [])
+        sham = groups.get("sham", [])
+        if len(t) < 2 or len(s) < 2:
+            continue
+        auc_s_high = auc_high(s, t)
+        correct = 0
+        tests = 0
+        # Leave one entire process out at a time. Fit only if training ranges
+        # are separable, then classify the held-out process.
+        for held in range(len(t)):
+            train_t = t[:held] + t[held + 1:]
+            train_s = s
+            if max(train_t) < min(train_s):
+                threshold = (max(train_t) + min(train_s)) / 2
+                correct += t[held] < threshold
+                tests += 1
+        for held in range(len(s)):
+            train_t = t
+            train_s = s[:held] + s[held + 1:]
+            if max(train_t) < min(train_s):
+                threshold = (max(train_t) + min(train_s)) / 2
+                correct += s[held] > threshold
+                tests += 1
+        output.append({
+            "working_set_mib": int(size), "independent_runs_per_pattern": min(len(t), len(s)),
+            "TCC_BUSY_positive_delta_auc_S_high": auc_s_high,
+            "read_t_active_median": median(t), "read_s_active_median": median(s),
+            "read_t_range_min": min(t), "read_t_range_max": max(t),
+            "read_s_range_min": min(s), "read_s_range_max": max(s),
+            "leave_one_run_out_correct": correct,
+            "leave_one_run_out_total": tests,
+            "leave_one_run_out_tested": tests == len(t) + len(s),
+            "sham_median": median(sham),
+            "sham_run_auc_median": median([
+                float(r["auc_high"]) for r in run_rows
+                if r["condition"] == "sham" and str(r["working_set_mib"]) == size
+                and r["counter"] == "TCC_BUSY" and r["feature"] == "positive_delta"]),
+        })
+    return output
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Analyze tcc_counter_visibility campaign results")
     parser.add_argument("campaign_dir", type=Path)
@@ -138,6 +194,7 @@ def main() -> int:
         parser.error(f"campaign directory does not exist: {out_dir}")
     run_rows = analyze_run_rows(out_dir)
     summary = summarize(run_rows)
+    pattern_rows = summarize_patterns(run_rows)
     errors = [] if run_rows else [
         "No counter samples could be analyzed; inspect monitor logs and samples.csv."
     ]
@@ -155,6 +212,17 @@ def main() -> int:
     summary_path.write_text(json.dumps({"summary": summary, "errors": errors},
                                        indent=2, sort_keys=True) + "\n",
                             encoding="utf-8")
+    with (out_dir / "pattern_run_summary.csv").open("w", newline="", encoding="utf-8") as stream:
+        fields = ("working_set_mib", "independent_runs_per_pattern",
+                  "TCC_BUSY_positive_delta_auc_S_high", "read_t_active_median",
+                  "read_s_active_median", "read_t_range_min", "read_t_range_max",
+                  "read_s_range_min", "read_s_range_max",
+                  "leave_one_run_out_correct", "leave_one_run_out_total",
+                  "leave_one_run_out_tested",
+                  "sham_median", "sham_run_auc_median")
+        writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(pattern_rows)
     lines = [
         "# TCC device-counter cross-process access-pattern experiment",
         "",
@@ -164,6 +232,7 @@ def main() -> int:
         "`sham` uses matching randomized labels without victim kernels.",
         "The 1 MiB condition is a negative control because both patterns traverse the same addresses in the same effective order.",
         "Higher counter values predict active for `auc_high`; positive_delta is included in case the SDK returns cumulative samples.",
+        "Pattern AUC and leave-one-run-out thresholds use each complete process run as the unit.",
         "",
     ]
     for row in summary:
@@ -171,6 +240,15 @@ def main() -> int:
             f"- {row['condition']} / {row['working_set_mib']} MiB / {row['counter']} / {row['feature']}: "
             f"n_runs={row['independent_runs']} median_run_AUC_high="
             f"{row['median_run_auc_high']:.3f} per_run={row['run_auc_high']}"
+        )
+    lines.extend(["", "## Cross-run access-pattern comparison", ""])
+    for row in pattern_rows:
+        lines.append(
+            f"- {row['working_set_mib']} MiB TCC_BUSY positive-delta active median: "
+            f"T={row['read_t_active_median']:.6g}, S={row['read_s_active_median']:.6g}; "
+            f"AUC(S higher)={row['TCC_BUSY_positive_delta_auc_S_high']:.3f}; "
+            f"leave-one-run-out={row['leave_one_run_out_correct']}/"
+            f"{row['leave_one_run_out_total']}; sham median={row['sham_median']:.6g}."
         )
     if errors:
         lines.extend(["", "## Analysis notes", "", *[f"- {e}" for e in errors]])
