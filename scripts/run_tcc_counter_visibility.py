@@ -145,6 +145,8 @@ def main() -> int:
     parser.add_argument("--period-ms", type=int, default=100)
     parser.add_argument("--seed", type=int, default=20261211)
     parser.add_argument("--out", default="results/tcc_counter_visibility_01")
+    parser.add_argument("--train-summary", default=None,
+                        help="prior campaign counter_visibility_run_summary.csv for a frozen cross-campaign threshold")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--build-only", action="store_true")
     args = parser.parse_args()
@@ -183,6 +185,7 @@ def main() -> int:
         "victim": "separate HIP process; independent allocation; read_t repeatedly reuses each address; read_s scans the working set before reusing addresses",
         "sham": "separate HIP process with matching schedule labels but no kernels during slots",
         "git_commit": git_commit(root),
+        "frozen_threshold_training_summary": args.train_summary,
     }
     if args.plan_only:
         print(json.dumps(plan, indent=2))
@@ -314,9 +317,12 @@ def main() -> int:
     })
     analysis_log = out_dir / "analysis_runner.log"
     with analysis_log.open("w", encoding="utf-8") as log:
+        analyze_cmd = [sys.executable, str(root / "scripts" / "analyze_tcc_counter_visibility.py"),
+                       str(out_dir)]
+        if args.train_summary:
+            analyze_cmd.extend(["--train-summary", str(Path(args.train_summary).resolve())])
         result = subprocess.run(
-            [sys.executable, str(root / "scripts" / "analyze_tcc_counter_visibility.py"),
-             str(out_dir)],
+            analyze_cmd,
             cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
     if result.returncode != 0:
         print(f"WARNING: analysis failed with exit={result.returncode}; see {analysis_log}",

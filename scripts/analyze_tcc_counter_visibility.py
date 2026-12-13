@@ -188,6 +188,8 @@ def summarize_patterns(run_rows: list[dict]) -> list[dict]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Analyze tcc_counter_visibility campaign results")
     parser.add_argument("campaign_dir", type=Path)
+    parser.add_argument("--train-summary", type=Path,
+                        help="optional prior campaign counter_visibility_run_summary.csv for frozen-threshold evaluation")
     args = parser.parse_args()
     out_dir = args.campaign_dir.resolve()
     if not out_dir.is_dir():
@@ -195,6 +197,36 @@ def main() -> int:
     run_rows = analyze_run_rows(out_dir)
     summary = summarize(run_rows)
     pattern_rows = summarize_patterns(run_rows)
+    frozen_rows = []
+    if args.train_summary:
+        train = list(csv.DictReader(args.train_summary.open(newline="", encoding="utf-8")))
+        train_by_size: dict[str, dict[str, list[float]]] = {}
+        for row in train:
+            if row.get("counter") == "TCC_BUSY" and row.get("feature") == "positive_delta":
+                if row.get("condition") in ("read_t", "read_s"):
+                    train_by_size.setdefault(str(row["working_set_mib"]), {}).setdefault(
+                        row["condition"], []).append(float(row["active_median"]))
+        test_by_size: dict[str, dict[str, list[float]]] = {}
+        for row in run_rows:
+            if row["counter"] == "TCC_BUSY" and row["feature"] == "positive_delta":
+                if row["condition"] in ("read_t", "read_s"):
+                    test_by_size.setdefault(str(row["working_set_mib"]), {}).setdefault(
+                        row["condition"], []).append(float(row["active_median"]))
+        for size in sorted(set(train_by_size) & set(test_by_size), key=int):
+            tr_t = train_by_size[size].get("read_t", [])
+            tr_s = train_by_size[size].get("read_s", [])
+            if not tr_t or not tr_s or max(tr_t) >= min(tr_s):
+                frozen_rows.append(dict(working_set_mib=size, threshold=None,
+                                        training_separable=False, correct=0, total=0))
+                continue
+            threshold = (max(tr_t) + min(tr_s)) / 2
+            te_t = test_by_size[size].get("read_t", [])
+            te_s = test_by_size[size].get("read_s", [])
+            frozen_rows.append(dict(working_set_mib=size, threshold=threshold,
+                                    training_separable=True,
+                                    correct=sum(x < threshold for x in te_t) +
+                                            sum(x > threshold for x in te_s),
+                                    total=len(te_t) + len(te_s)))
     errors = [] if run_rows else [
         "No counter samples could be analyzed; inspect monitor logs and samples.csv."
     ]
@@ -223,6 +255,13 @@ def main() -> int:
         writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
         writer.writeheader()
         writer.writerows(pattern_rows)
+    if args.train_summary:
+        with (out_dir / "frozen_threshold_summary.csv").open(
+                "w", newline="", encoding="utf-8") as stream:
+            fields = ("working_set_mib", "threshold", "training_separable", "correct", "total")
+            writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(frozen_rows)
     lines = [
         "# TCC device-counter cross-process access-pattern experiment",
         "",
@@ -250,6 +289,12 @@ def main() -> int:
             f"leave-one-run-out={row['leave_one_run_out_correct']}/"
             f"{row['leave_one_run_out_total']}; sham median={row['sham_median']:.6g}."
         )
+    if args.train_summary:
+        lines.extend(["", f"## Frozen threshold from {args.train_summary}", ""])
+        for row in frozen_rows:
+            lines.append(f"- {row['working_set_mib']} MiB: threshold={row['threshold']}, "
+                         f"training_separable={row['training_separable']}, "
+                         f"held_out={row['correct']}/{row['total']}.")
     if errors:
         lines.extend(["", "## Analysis notes", "", *[f"- {e}" for e in errors]])
     (out_dir / "analysis.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
