@@ -556,6 +556,41 @@ test -f results/tcc_counter_semantics_01.tar.gz && echo ARCHIVE_READY
 
 完成后把 `results/tcc_counter_semantics_01.tar.gz` 发回。若有任务失败，也先发这个部分归档和
 `tail -n 80 results/tcc_counter_semantics_01.console.log`，其中保留失败 attempt 的 profiler 日志。
+这批数据的解释记录在 [tcc_counter_semantics_01_analysis.md](docs/tcc_counter_semantics_01_analysis.md)。
+
+## TCC 请求步长与原子竞争（tcc_request_granularity_02）
+
+上一批中连续读 kernel 每个 block 都写一个校验值，这些输出也进入了 `TCC_REQ/BUSY`。
+本批把读校验输出缩减到单个全局 store，并固定每项为 262144 次 32-bit 操作，改变相邻
+lane 的地址步长（4/32/64/128/256 B）。读、写、独立地址原子分别测量；`Q` 是相同数量的
+原子操作竞争同一个地址。这样可以分开观察地址跨度、读写类型与同地址原子竞争的影响。
+
+运行方式：
+
+```bash
+git pull --ff-only
+python3 scripts/run_tcc_request_granularity.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261215 \
+  --out results/tcc_request_granularity_02 --plan-only
+nohup python3 -u scripts/run_tcc_request_granularity.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261215 \
+  --out results/tcc_request_granularity_02 \
+  > results/tcc_request_granularity_02.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_request_granularity_02.pid
+```
+
+检查运行和归档：
+
+```bash
+tail -n 30 results/tcc_request_granularity_02.console.log
+find results/tcc_request_granularity_02 -name complete.json -type f | wc -l
+pgrep -af 'run_tcc_request_granularity.py|rocprofv3|tcc_request_granularity_probe'
+test -f results/tcc_request_granularity_02/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_request_granularity_02.tar.gz && echo ARCHIVE_READY
+```
+
+完成后发送 `results/tcc_request_granularity_02.tar.gz`；若未完成，发送部分归档和
+`tail -n 80 results/tcc_request_granularity_02.console.log`。
 
 ## Git 与远程仓库
 
