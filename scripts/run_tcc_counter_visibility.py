@@ -137,8 +137,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Check whether an ordinary-user device counter sampler sees a separate victim process")
     parser.add_argument("--device", type=int, default=0)
-    parser.add_argument("--runs", type=int, default=3,
-                        help="independent repetitions for read and sham; default 3")
+    parser.add_argument("--runs", type=int, default=8,
+                        help="independent repetitions per condition; default 8")
     parser.add_argument("--slots", type=int, default=32,
                         help="balanced active/idle slots per run; default 32")
     parser.add_argument("--slot-ms", type=int, default=500)
@@ -158,18 +158,21 @@ def main() -> int:
     if out_dir == root or root not in out_dir.parents:
         parser.error("--out must be a child directory of the repository")
     seconds = args.slots * args.slot_ms / 1000.0
-    total_runs = args.runs * 2
-    run_order = [(mode, repetition)
-                 for mode in ("read", "sham")
-                 for repetition in range(1, args.runs + 1)]
+    conditions = [(mode, mib, repetition)
+                  for mib in (1, 16, 64)
+                  for mode in ("read_t", "read_s", "sham")
+                  for repetition in range(1, args.runs + 1)]
+    total_runs = len(conditions)
+    run_order = conditions
     random.Random(args.seed ^ 0x544343).shuffle(run_order)
     plan = {
         "experiment": out_dir.name,
         "device": args.device,
-        "runs_per_condition": args.runs,
-        "conditions": ["read", "sham"],
-        "condition_run_order": [f"{mode}_r{repetition}"
-                                for mode, repetition in run_order],
+        "runs_per_condition_and_working_set": args.runs,
+        "conditions": ["read_t", "read_s", "sham"],
+        "working_set_mib": [1, 16, 64],
+        "condition_run_order": [f"{mode}_{mib}m_r{repetition}"
+                                for mode, mib, repetition in run_order],
         "slots_per_run": args.slots,
         "balanced_active_idle_slots": args.slots,
         "slot_ms": args.slot_ms,
@@ -177,15 +180,15 @@ def main() -> int:
         "measurement_seconds_per_run": seconds,
         "minimum_scheduled_measurement_seconds": seconds * total_runs,
         "method": "ROCprofiler-SDK device counting service called from a normal user process; sampler launches no GPU kernels",
-        "victim": "separate HIP process; independent allocation; repeated 64 MiB TCC reads in active slots",
+        "victim": "separate HIP process; independent allocation; read_t repeatedly reuses each address; read_s scans the working set before reusing addresses",
         "sham": "separate HIP process with matching schedule labels but no kernels during slots",
         "git_commit": git_commit(root),
     }
     if args.plan_only:
         print(json.dumps(plan, indent=2))
         print("commands:")
-        print("  python3 scripts/run_tcc_counter_visibility.py --device 0 --out results/tcc_counter_visibility_01")
-        print("  python3 scripts/analyze_tcc_counter_visibility.py results/tcc_counter_visibility_01")
+        print("  python3 scripts/run_tcc_counter_visibility.py --device 0 --runs 8 --out results/tcc_pattern_visibility_01")
+        print("  python3 scripts/analyze_tcc_counter_visibility.py results/tcc_pattern_visibility_01")
         return 0
     if os.name != "posix":
         print("campaign execution requires Linux; use --plan-only on this host", file=sys.stderr)
@@ -224,8 +227,8 @@ def main() -> int:
 
     completed = []
     error = None
-    for run_index, (mode, repetition) in enumerate(run_order, start=1):
-        run_id = f"{mode}_r{repetition}"
+    for run_index, (mode, mib, repetition) in enumerate(run_order, start=1):
+        run_id = f"{mode}_{mib}m_r{repetition}"
         run_dir = out_dir / run_id
         run_dir.mkdir()
         schedule_path = run_dir / "schedule.csv"
@@ -247,6 +250,7 @@ def main() -> int:
         victim_cmd = [
             str(victim_bin), str(args.device), mode, str(schedule_path),
             str(start_path), str(victim_ready), str(run_dir / "victim.csv"),
+            str(mib * 1024 * 1024),
         ]
         (run_dir / "commands.json").write_text(
             json.dumps({"monitor": monitor_cmd, "victim": victim_cmd}, indent=2) + "\n",
@@ -273,7 +277,7 @@ def main() -> int:
                     raise RuntimeError(
                         f"{run_id} failed: sampler_exit={monitor_code}, victim_exit={victim_code}")
             run_result = {
-                "run_id": run_id, "condition": mode, "status": "complete",
+                "run_id": run_id, "condition": mode, "working_set_mib": mib, "status": "complete",
                 "start_epoch": start_epoch, "scheduled_seconds": seconds,
                 "active_labels": labels.count("active"),
                 "idle_labels": labels.count("idle"),
@@ -289,7 +293,7 @@ def main() -> int:
             terminate(victim)
             terminate(monitor)
             write_json(run_dir / "failed.json", {
-                "run_id": run_id, "condition": mode, "status": "failed",
+                "run_id": run_id, "condition": mode, "working_set_mib": mib, "status": "failed",
                 "error": error, "git_commit": git_commit(root),
             })
             print(f"{run_id} failed: {error}", file=sys.stderr, flush=True)

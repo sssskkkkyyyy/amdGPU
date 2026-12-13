@@ -1,5 +1,7 @@
 # AMD MI210 GPU 共享资源与传输安全实验
 
+下一批跨进程访问模式测试见 [运行协议](docs/tcc_pattern_visibility_01_protocol.md)。现有 runner 支持 `read_t/read_s/sham` 和 1/16/64 MiB 工作集，默认每个条件 8 个完整进程运行，并自动生成统一归档。
+
 最新批次为 [locality_matrix_01](docs/locality_matrix_01_protocol.md)，一次运行覆盖 4 种工作集、普通计时和两组计数器，默认 192 个任务、17,280 次有效测量。包含组合预检查、单计数器回退、断点续跑、自动分析和统一归档。启动、进度检查与回传方式见协议。
 
 本地维护代码，通过 Git 同步到 Linux ROCm 服务器运行。仓库原有 H2D/D2H 传输隔离实验，并新增 MI210 CDNA2 TCC/L2 地址偏移争用筛查。硬件访问和时间测量均在服务器进行。

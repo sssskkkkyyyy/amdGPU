@@ -13,13 +13,17 @@
 
 namespace {
 
-__global__ void read_working_set(const uint32_t* input, uint64_t* partial,
-                                 size_t elements, int passes) {
+__global__ void read_working_set(const volatile uint32_t* input, uint64_t* partial,
+                                 size_t elements, int passes, int pattern) {
   const size_t tid = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   const size_t stride = static_cast<size_t>(gridDim.x) * blockDim.x;
   uint64_t sum = 0;
-  for (int pass = 0; pass < passes; ++pass) {
-    for (size_t i = tid; i < elements; i += stride) sum += input[i];
+  if (pattern == 0) {
+    for (int pass = 0; pass < passes; ++pass)
+      for (size_t i = tid; i < elements; i += stride) sum += input[i];
+  } else {
+    for (size_t i = tid; i < elements; i += stride)
+      for (int pass = 0; pass < passes; ++pass) sum += input[i];
   }
   __shared__ uint64_t block_sum[256];
   block_sum[threadIdx.x] = sum;
@@ -83,19 +87,19 @@ double wait_for_start_file(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 7) {
+  if (argc != 7 && argc != 8) {
     std::fprintf(stderr,
                  "usage: %s DEVICE MODE SCHEDULE.csv START_FILE READY_FILE LOG.csv\n",
                  argv[0]);
     return 2;
   }
   const int device = std::atoi(argv[1]);
-  const std::string mode = argv[2];  // read or sham
+  const std::string mode = argv[2];  // read_t, read_s, or sham
   const std::string schedule_path = argv[3];
   const std::string start_path = argv[4];
   const std::string ready_path = argv[5];
   const std::string log_path = argv[6];
-  if (device < 0 || (mode != "read" && mode != "sham")) {
+  if (device < 0 || (mode != "read_t" && mode != "read_s" && mode != "sham")) {
     std::fprintf(stderr, "ERROR: invalid device or mode\n");
     return 2;
   }
@@ -106,7 +110,9 @@ int main(int argc, char** argv) {
   }
 
   if (!hip_ok(hipSetDevice(device), "hipSetDevice")) return 3;
-  constexpr size_t kBytes = 64ull * 1024 * 1024;
+  const size_t kBytes = argc == 8 ? std::stoull(argv[7]) : 64ull * 1024 * 1024;
+  if (kBytes < (1ull << 20) || kBytes > (64ull << 20) ||
+      (kBytes & (kBytes - 1))) return 2;
   constexpr unsigned int kThreads = 256;
   constexpr int kPasses = 4;
   const size_t elements = kBytes / sizeof(uint32_t);
@@ -142,10 +148,11 @@ int main(int argc, char** argv) {
     wait_until(slot_start);
     const int64_t begin_ns = epoch_ns();
     uint64_t dispatches = 0;
-    if (mode == "read" && slot.label == "active") {
+    if (mode != "sham" && slot.label == "active") {
       do {
         hipLaunchKernelGGL(read_working_set, dim3(blocks), dim3(kThreads), 0, 0,
-                           device_input, device_partial, elements, kPasses);
+                           device_input, device_partial, elements, kPasses,
+                           mode == "read_s" ? 0 : 1);
         if (!hip_ok(hipGetLastError(), "launch read_working_set") ||
             !hip_ok(hipDeviceSynchronize(), "synchronize read_working_set"))
           return 5;

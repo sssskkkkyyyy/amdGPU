@@ -81,7 +81,7 @@ def slot_feature_values(start_epoch: float, slots: list[tuple[str, float]],
 def analyze_run_rows(out_dir: Path) -> list[dict]:
     run_rows = []
     for run_dir in sorted(path for path in out_dir.iterdir()
-                          if path.is_dir() and path.name.startswith(("read_r", "sham_r"))):
+                          if path.is_dir()):
         complete_path = run_dir / "complete.json"
         samples_path = run_dir / "samples.csv"
         if not complete_path.is_file() or not samples_path.is_file():
@@ -99,6 +99,7 @@ def analyze_run_rows(out_dir: Path) -> list[dict]:
                 run_rows.append({
                     "run_id": run_dir.name,
                     "condition": metadata["condition"],
+                    "working_set_mib": metadata.get("working_set_mib", ""),
                     "counter": counter_name,
                     "feature": transform,
                     "active_slots_with_samples": len(active),
@@ -112,13 +113,16 @@ def analyze_run_rows(out_dir: Path) -> list[dict]:
 
 def summarize(run_rows: list[dict]) -> list[dict]:
     summary = []
-    keys = sorted({(r["condition"], r["counter"], r["feature"]) for r in run_rows})
-    for condition, counter_name, feature in keys:
-        rows = [r for r in run_rows if (r["condition"], r["counter"], r["feature"])
-                == (condition, counter_name, feature)]
+    keys = sorted({(r["condition"], r["working_set_mib"], r["counter"], r["feature"])
+                   for r in run_rows})
+    for condition, working_set_mib, counter_name, feature in keys:
+        rows = [r for r in run_rows if
+                (r["condition"], r["working_set_mib"], r["counter"], r["feature"])
+                == (condition, working_set_mib, counter_name, feature)]
         aucs = [float(r["auc_high"]) for r in rows]
         summary.append({
-            "condition": condition, "counter": counter_name, "feature": feature,
+            "condition": condition, "working_set_mib": working_set_mib,
+            "counter": counter_name, "feature": feature,
             "independent_runs": len(rows), "median_run_auc_high": median(aucs),
             "run_auc_high": [round(x, 6) for x in aucs],
         })
@@ -139,7 +143,7 @@ def main() -> int:
     ]
     with (out_dir / "counter_visibility_run_summary.csv").open(
             "w", newline="", encoding="utf-8") as stream:
-        fields = ("run_id", "condition", "counter", "feature",
+        fields = ("run_id", "condition", "working_set_mib", "counter", "feature",
                   "active_slots_with_samples", "idle_slots_with_samples",
                   "active_median", "idle_median", "auc_high")
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore",
@@ -152,17 +156,19 @@ def main() -> int:
                                        indent=2, sort_keys=True) + "\n",
                             encoding="utf-8")
     lines = [
-        "# TCC device-counter cross-process visibility pilot",
+        "# TCC device-counter cross-process access-pattern experiment",
         "",
         "Each row-level score is computed from a complete run; slots and samples are nested measurements.",
-        "`read` uses a separate victim process that issues TCC reads in randomized active slots.",
-        "`sham` uses the same randomized labels but launches no victim kernels.",
+        "`read_t` reuses each address four times before advancing.",
+        "`read_s` scans the working set before reusing addresses.",
+        "`sham` uses matching randomized labels without victim kernels.",
+        "The 1 MiB condition is a negative control because both patterns traverse the same addresses in the same effective order.",
         "Higher counter values predict active for `auc_high`; positive_delta is included in case the SDK returns cumulative samples.",
         "",
     ]
     for row in summary:
         lines.append(
-            f"- {row['condition']} / {row['counter']} / {row['feature']}: "
+            f"- {row['condition']} / {row['working_set_mib']} MiB / {row['counter']} / {row['feature']}: "
             f"n_runs={row['independent_runs']} median_run_AUC_high="
             f"{row['median_run_auc_high']:.3f} per_run={row['run_auc_high']}"
         )
