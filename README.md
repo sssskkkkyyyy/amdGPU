@@ -646,6 +646,39 @@ test -f results/tcc_instance_offset_02.tar.gz && echo ARCHIVE_READY
 
 完成后发送重建后的 `results/tcc_instance_offset_02.tar.gz`。初步结果记录在 [tcc_instance_offset_02_analysis.md](docs/tcc_instance_offset_02_analysis.md)。
 
+## TCC 16KiB 地址窗口与 64B 起点相位扫描（tcc_offset_phase_01）
+
+上一轮发现：同一 128B 区域内 word 偏移的主导 ordinal 一致；128B 步进时相邻两项共用 ordinal。下一轮扩大到 16KiB 窗口，并在每个 256B 块内比较 0/64/128/192B 四种起点相位。每个目标 dispatch 仍是同地址 atomicAdd，固定 262,144 次；只改变目标地址。脚本记录 32 项计数器向量、device address 和每个 phase/chunk 的 ordinal 映射。
+
+8 次独立重复、4 轮随机顺序、256 个 phase/chunk 组合、traffic/cache 两组，共计 16,384 个测量 dispatch（另有同数目的 scrub dispatch）。
+
+服务器运行：
+
+```bash
+git pull --ff-only
+git log -1 --oneline
+python3 scripts/run_tcc_offset_phase_probe.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261218 --timeout 1200 \
+  --out results/tcc_offset_phase_01 --plan-only
+nohup python3 -u scripts/run_tcc_offset_phase_probe.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261218 --timeout 1200 \
+  --out results/tcc_offset_phase_01 \
+  > results/tcc_offset_phase_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_offset_phase_01.pid
+```
+
+检查运行状态：
+
+```bash
+tail -n 30 results/tcc_offset_phase_01.console.log
+find results/tcc_offset_phase_01 -name complete.json -type f | wc -l
+pgrep -af 'run_tcc_offset_phase_probe.py|rocprofv3|tcc_offset_phase_probe'
+test -f results/tcc_offset_phase_01/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_offset_phase_01.tar.gz && echo ARCHIVE_READY
+```
+
+完整运行应有 19 个 `complete.json`，顶层完成文件记录 16,384 个测量 dispatch。结果归档会包含 `phase_mapping.csv`、`instance_vectors.csv`、`run_summary.csv` 和 `analysis.txt`。完成后发送 `results/tcc_offset_phase_01.tar.gz`；若未完成，也发送部分归档和 `tail -n 100 results/tcc_offset_phase_01.console.log`。
+
 ## Git 与远程仓库
 
 先在 GitHub/GitLab/Gitee 上建立空仓库（不要自动添加 README），复制 SSH 或 HTTPS 地址。
