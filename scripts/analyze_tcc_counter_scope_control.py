@@ -65,29 +65,31 @@ def main() -> int:
                         active_work_slots += 1
                         active_dispatches += int(work_row.get("kernel_dispatches", 0))
         for counter, samples in signals.items():
-            active, idle = slot_feature_values(float(metadata["start_epoch"]),
-                                               slots, samples, "positive_delta")
-            if not active or not idle:
-                continue
-            metrics.append({
-                "run_id": run_dir.name,
-                "scope": metadata["scope"],
-                "mode": metadata["mode"],
-                "condition": metadata["condition"],
-                "repetition": int(metadata["repetition"]),
-                "counter": counter,
-                "active_work_slots": active_work_slots,
-                "active_kernel_dispatches": active_dispatches,
-                "active_slots": len(active),
-                "idle_slots": len(idle),
-                "active_median_delta": statistics.median(active),
-                "idle_median_delta": statistics.median(idle),
-                "active_minus_idle": statistics.median(active) - statistics.median(idle),
-                "within_run_auc_active_high": auc_high(active, idle),
-            })
+            for feature in ("raw", "positive_delta"):
+                active, idle = slot_feature_values(float(metadata["start_epoch"]),
+                                                   slots, samples, feature)
+                if not active or not idle:
+                    continue
+                metrics.append({
+                    "run_id": run_dir.name,
+                    "scope": metadata["scope"],
+                    "mode": metadata["mode"],
+                    "condition": metadata["condition"],
+                    "repetition": int(metadata["repetition"]),
+                    "counter": counter,
+                    "feature": feature,
+                    "active_work_slots": active_work_slots,
+                    "active_kernel_dispatches": active_dispatches,
+                    "active_slots": len(active),
+                    "idle_slots": len(idle),
+                    "active_median_delta": statistics.median(active),
+                    "idle_median_delta": statistics.median(idle),
+                    "active_minus_idle": statistics.median(active) - statistics.median(idle),
+                    "within_run_auc_active_high": auc_high(active, idle),
+                })
 
     with (root / "run_metrics.csv").open("w", newline="", encoding="utf-8") as stream:
-        fields = ("run_id", "scope", "mode", "condition", "repetition", "counter",
+        fields = ("run_id", "scope", "mode", "condition", "repetition", "counter", "feature",
                   "active_work_slots", "active_kernel_dispatches",
                   "active_slots", "idle_slots", "active_median_delta",
                   "idle_median_delta", "active_minus_idle", "within_run_auc_active_high")
@@ -95,18 +97,20 @@ def main() -> int:
         writer.writeheader()
         writer.writerows(metrics)
 
-    counters = sorted({row["counter"] for row in metrics})
+    counter_features = sorted({(row["counter"], row["feature"]) for row in metrics})
     summary = []
     contrasts = []
-    for counter in counters:
-        subset = [row for row in metrics if row["counter"] == counter]
+    for counter, feature in counter_features:
+        subset = [row for row in metrics
+                  if row["counter"] == counter and row["feature"] == feature]
         for scope in ("local", "cross"):
             for mode in ("read_t", "sham"):
                 rows = [row for row in subset if row["scope"] == scope and row["mode"] == mode]
                 effects = [float(row["active_minus_idle"]) for row in rows]
                 low, high = bootstrap_ci(effects, stable_seed(counter, scope, mode))
                 summary.append({
-                    "counter": counter, "scope": scope, "mode": mode,
+                    "counter": counter, "feature": feature,
+                    "scope": scope, "mode": mode,
                     "independent_runs": len(rows),
                     "median_active_minus_idle": median(effects),
                     "mean_active_minus_idle": statistics.mean(effects) if effects else None,
@@ -124,7 +128,8 @@ def main() -> int:
             paired = [read_rows[rep] - sham_rows[rep] for rep in shared]
             low, high = bootstrap_ci(paired, stable_seed(counter, scope, "read_minus_sham"))
             contrasts.append({
-                "counter": counter, "contrast": f"{scope}: read_t minus sham",
+                "counter": counter, "feature": feature,
+                "contrast": f"{scope}: read_t minus sham",
                 "matched_repetitions": len(paired),
                 "median_effect_difference": median(paired),
                 "bootstrap_ci95_low": low, "bootstrap_ci95_high": high,
@@ -143,7 +148,7 @@ def main() -> int:
                for r in shared]
         low, high = bootstrap_ci(did, stable_seed(counter, "difference_in_differences"))
         contrasts.append({
-            "counter": counter,
+            "counter": counter, "feature": feature,
             "contrast": "(local read_t - local sham) - (cross read_t - cross sham)",
             "matched_repetitions": len(did), "median_effect_difference": median(did),
             "bootstrap_ci95_low": low, "bootstrap_ci95_high": high,
@@ -151,7 +156,7 @@ def main() -> int:
         })
 
     with (root / "scope_summary.csv").open("w", newline="", encoding="utf-8") as stream:
-        fields = ("counter", "scope", "mode", "independent_runs", "median_active_minus_idle",
+        fields = ("counter", "feature", "scope", "mode", "independent_runs", "median_active_minus_idle",
                   "mean_active_minus_idle", "bootstrap_ci95_low", "bootstrap_ci95_high",
                   "median_within_run_auc", "median_active_kernel_dispatches")
         writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
@@ -166,14 +171,14 @@ def main() -> int:
         "In `local`, the sampler process also runs the read_t HIP workload on a host worker thread.",
         "In `cross`, a separate victim process runs the same read_t kernel and schedule.",
         "Sham runs preserve the randomized active/idle schedule but launch no victim kernels.",
-        "The independent unit is a complete run; bootstrap intervals resample matched repetition-level effects.",
+        "The independent unit is a complete run; within-condition intervals resample runs, and topology contrasts resample matched repetition blocks.",
         "Counter records are summed across the device's reported instances; this does not validate physical TCC labels.",
-        "Positive-delta values are used because device-counting samples may be cumulative.", "",
+        "Both raw samples and positive differences between consecutive samples are analyzed because the sampling reset/cumulative behavior must not be assumed.", "",
         "## Run-group summaries", "",
     ]
     for row in summary:
         lines.append(
-            f"- {row['counter']} / {row['scope']} / {row['mode']}: n={row['independent_runs']} "
+            f"- {row['counter']} / {row['feature']} / {row['scope']} / {row['mode']}: n={row['independent_runs']} "
             f"median(active-idle)={display(row['median_active_minus_idle'])}, "
             f"95% bootstrap CI=[{display(row['bootstrap_ci95_low'])}, {display(row['bootstrap_ci95_high'])}], "
             f"median within-run AUC={display(row['median_within_run_auc'], 3)}, "
@@ -182,7 +187,7 @@ def main() -> int:
     lines.extend(["", "## Matched contrasts", ""])
     for row in contrasts:
         lines.append(
-            f"- {row['counter']} / {row['contrast']}: n={row['matched_repetitions']} "
+            f"- {row['counter']} / {row['feature']} / {row['contrast']}: n={row['matched_repetitions']} "
             f"median={display(row['median_effect_difference'])}, "
             f"95% bootstrap CI=[{display(row['bootstrap_ci95_low'])}, {display(row['bootstrap_ci95_high'])}]."
         )

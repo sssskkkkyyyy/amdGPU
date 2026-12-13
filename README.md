@@ -634,7 +634,7 @@ test -f results/tcc_counter_semantics_02.tar.gz && echo ARCHIVE_READY
 - `local_read_t`：计数器采样进程同时在工作线程中执行读 kernel；`local_sham` 保留同进程结构和时隙，但不发 kernel。
 - `cross_read_t`：sampler 不发 kernel，另一个 HIP 进程执行相同读 kernel；`cross_sham` 启动独立 sham 进程但不发 kernel。
 
-每个重复编号在四种条件中共享同一随机时隙序列，运行顺序整体随机化；默认 8 个匹配重复、每次 32 个 500 ms 时隙，总计 32 runs、约 8.5 分钟。主要比较完整 run 的 active-minus-idle 计数变化：先比较每种拓扑的 read_t 与 sham，再比较两种拓扑的差中之差。样本和时隙都不作为独立重复。所有计数按 SDK 返回的实例求设备总和；该实验不验证 ordinal 与物理 TCC 编号的对应关系。
+每个重复编号在四种条件中共享同一随机时隙序列，运行顺序整体随机化；默认 8 个匹配重复、每次 32 个 500 ms 时隙，总计 32 runs、约 8.5 分钟。主要比较完整 run 的 active-minus-idle 计数变化：先比较每种拓扑的 read_t 与 sham，再比较两种拓扑的差中之差。分析同时报告原始采样值和相邻样本正增量，避免预设 SDK 返回累计值或区间值。样本和时隙都不作为独立重复。所有计数按 SDK 返回的实例求设备总和；该实验不验证 ordinal 与物理 TCC 编号的对应关系。
 
 服务器运行：
 
