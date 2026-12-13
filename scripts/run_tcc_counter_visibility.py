@@ -312,6 +312,15 @@ def main() -> int:
         "status": "complete", "expected_runs": total_runs,
         "completed_runs": len(completed), "git_commit": git_commit(root),
     })
+    analysis_log = out_dir / "analysis_runner.log"
+    with analysis_log.open("w", encoding="utf-8") as log:
+        result = subprocess.run(
+            [sys.executable, str(root / "scripts" / "analyze_tcc_counter_visibility.py"),
+             str(out_dir)],
+            cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
+    if result.returncode != 0:
+        print(f"WARNING: analysis failed with exit={result.returncode}; see {analysis_log}",
+              file=sys.stderr, flush=True)
     archive_path = archive(out_dir)
     print(f"Complete: {out_dir}\nArchive: {archive_path}", flush=True)
     return 0
