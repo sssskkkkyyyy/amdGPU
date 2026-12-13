@@ -521,6 +521,42 @@ pageable 内存可能同步或使用中间缓冲，不能把两类内存的差�
 results/ 和 build/ 默认不提交。保存结果时同时保留 environment.json、run.json、
 原始 CSV 和对应 Git 提交号。未提交代码由 git status 记录。
 
+## TCC 三类计数器的行为响应矩阵
+
+`scripts/run_tcc_counter_semantics.py` 在单个 MI210 上逐项测量连续读、热点重复读、连续写、
+无地址冲突的原子加法，以及寄存器计算对照。读/写/原子覆盖 1、16、64 MiB；每个目标 dispatch
+之前先扫描独立的 64 MiB 缓冲区，减少前一项留下的 L2 状态。每个独立运行随机打乱条件，默认
+8 个完整进程重复、每种条件每进程 4 次。
+
+同一序列分两组运行：`TCC_READ/TCC_REQ/TCC_BUSY` 和 `TCC_READ/TCC_HIT/TCC_MISS`。这让目标
+三计数器在同一 dispatch 上可直接比较，命中/未命中数据则来自配对重跑。该实验用于测量计数器
+对受控行为的响应，不是跨进程监听或攻击演示。计数器值按 32 个暴露实例求和；`TCC_BUSY`
+保留原始计数，不换算成 GPU 利用率。热点读每次执行相同数量的 load，但地址限制在 512 KiB。
+
+在服务器上拉取后运行：
+
+```bash
+git pull --ff-only
+nohup python3 -u scripts/run_tcc_counter_semantics.py \
+  --device 0 --repeats 8 --rounds 4 --seed 20261214 \
+  --out results/tcc_counter_semantics_01 \
+  > results/tcc_counter_semantics_01.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_counter_semantics_01.pid
+```
+
+检查状态：
+
+```bash
+tail -n 30 results/tcc_counter_semantics_01.console.log
+find results/tcc_counter_semantics_01 -name complete.json -type f | wc -l
+pgrep -af 'run_tcc_counter_semantics.py|rocprofv3|tcc_counter_semantics_probe'
+test -f results/tcc_counter_semantics_01/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_counter_semantics_01.tar.gz && echo ARCHIVE_READY
+```
+
+完成后把 `results/tcc_counter_semantics_01.tar.gz` 发回。若有任务失败，也先发这个部分归档和
+`tail -n 80 results/tcc_counter_semantics_01.console.log`，其中保留失败 attempt 的 profiler 日志。
+
 ## Git 与远程仓库
 
 先在 GitHub/GitLab/Gitee 上建立空仓库（不要自动添加 README），复制 SSH 或 HTTPS 地址。
