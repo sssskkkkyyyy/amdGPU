@@ -230,6 +230,12 @@ def main() -> int:
     errors = [] if run_rows else [
         "No counter samples could be analyzed; inspect monitor logs and samples.csv."
     ]
+    monitor_logs = list(out_dir.glob("*/monitor.log"))
+    perfmon_warnings = sum(
+        "capability SYS_PERFMON" in path.read_text(encoding="utf-8", errors="replace")
+        for path in monitor_logs)
+    environment_path = out_dir / "environment.json"
+    environment = json.loads(environment_path.read_text(encoding="utf-8")) if environment_path.is_file() else {}
     with (out_dir / "counter_visibility_run_summary.csv").open(
             "w", newline="", encoding="utf-8") as stream:
         fields = ("run_id", "condition", "working_set_mib", "counter", "feature",
@@ -272,6 +278,9 @@ def main() -> int:
         "The 1 MiB condition is a negative control because both patterns traverse the same addresses in the same effective order.",
         "Higher counter values predict active for `auc_high`; positive_delta is included in case the SDK returns cumulative samples.",
         "Pattern AUC and leave-one-run-out thresholds use each complete process run as the unit.",
+        f"Sampler logs with SYS_PERFMON lock warning: {perfmon_warnings}/{len(monitor_logs)}.",
+        f"Sampler effective capabilities: {environment.get('CapEff', 'unavailable')}.",
+        "Counter values were collected without exclusive GPU profiling lock when the warning was present; interpret the result under this degraded device-wide collection mode.",
         "",
     ]
     for row in summary:
