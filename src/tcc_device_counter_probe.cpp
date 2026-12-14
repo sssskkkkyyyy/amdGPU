@@ -21,6 +21,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,6 +38,8 @@ bool g_context_started = false;
 int g_device_ordinal = 0;
 rocprofiler_status_t g_device_profile_status = ROCPROFILER_STATUS_SUCCESS;
 std::map<uint64_t, std::string> g_counter_names;
+std::set<std::string> g_requested_counters{
+    "TCC_READ", "TCC_REQ", "TCC_BUSY"};
 struct CounterDimension {
   std::string name;
   rocprofiler_counter_dimension_id_t id{};
@@ -97,7 +100,7 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
   }
   g_agent = gpu_agents[static_cast<size_t>(g_device_ordinal)].id;
 
-  const std::set<std::string> wanted{"TCC_READ", "TCC_REQ", "TCC_BUSY"};
+  const auto& wanted = g_requested_counters;
   std::vector<rocprofiler_counter_id_t> selected;
   auto counter_callback = [](rocprofiler_agent_id_t,
                              rocprofiler_counter_id_t* counters, size_t count,
@@ -148,7 +151,7 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
     return 1;
   selected = std::move(query.second);
   if (selected.empty()) {
-    g_init_error = "none of TCC_READ/TCC_REQ/TCC_BUSY are available";
+    g_init_error = "none of the requested TCC counters are available";
     std::fprintf(stderr, "ERROR: %s\n", g_init_error.c_str());
     return 1;
   }
@@ -346,6 +349,7 @@ int main(int argc, char** argv) {
   int device = 0;
   double seconds = 16.0;
   int period_ms = 100;
+  std::string counters_csv = "TCC_READ,TCC_REQ,TCC_BUSY";
   std::string output_path;
   std::string ready_path;
   std::string start_path;
@@ -358,6 +362,7 @@ int main(int argc, char** argv) {
     if (arg == "--device" && i + 1 < argc) device = std::atoi(argv[++i]);
     else if (arg == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (arg == "--period-ms" && i + 1 < argc) period_ms = std::atoi(argv[++i]);
+    else if (arg == "--counters" && i + 1 < argc) counters_csv = argv[++i];
     else if (arg == "--out" && i + 1 < argc) output_path = argv[++i];
     else if (arg == "--ready-file" && i + 1 < argc) ready_path = argv[++i];
     else if (arg == "--start-file" && i + 1 < argc) start_path = argv[++i];
@@ -370,6 +375,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr,
                    "usage: %s --device N --seconds S --period-ms MS --out CSV "
                    "--ready-file PATH --start-file PATH "
+                   "[--counters TCC_A,TCC_B] "
                    "[--local-mode read_t|sham --schedule CSV --work-log CSV "
                    "--working-set-bytes N]\n", argv[0]);
       return 2;
@@ -378,6 +384,16 @@ int main(int argc, char** argv) {
   if (device < 0 || seconds <= 0.0 || period_ms < 10 || output_path.empty() ||
       ready_path.empty() || start_path.empty()) {
     std::fprintf(stderr, "ERROR: invalid or missing argument\n");
+    return 2;
+  }
+  g_requested_counters.clear();
+  std::stringstream counter_stream(counters_csv);
+  std::string counter_name;
+  while (std::getline(counter_stream, counter_name, ',')) {
+    if (!counter_name.empty()) g_requested_counters.insert(counter_name);
+  }
+  if (g_requested_counters.empty()) {
+    std::fprintf(stderr, "ERROR: --counters must contain at least one name\n");
     return 2;
   }
   if (!local_mode.empty() &&
@@ -399,6 +415,13 @@ int main(int argc, char** argv) {
   }
   write_capabilities(meta);
   meta << "device=" << device << "\nperiod_ms=" << period_ms << "\n";
+  meta << "counters=";
+  bool first_counter = true;
+  for (const auto& name : g_requested_counters) {
+    meta << (first_counter ? "" : ",") << name;
+    first_counter = false;
+  }
+  meta << "\n";
   meta.flush();
 
   const auto configured = rocprofiler_force_configure(&rocprofiler_configure);
@@ -469,7 +492,8 @@ int main(int argc, char** argv) {
                                work_log_path, std::ref(worker_status));
   }
 
-  std::vector<rocprofiler_record_counter_t> records(256);
+  std::vector<rocprofiler_record_counter_t> records(
+      std::max<size_t>(256, g_counter_names.size() * 64));
   uint64_t sample = 0;
   while (std::chrono::system_clock::now() < end) {
     size_t record_count = records.size();

@@ -143,6 +143,8 @@ def main() -> int:
                         help="balanced active/idle slots per run; default 32")
     parser.add_argument("--slot-ms", type=int, default=500)
     parser.add_argument("--period-ms", type=int, default=100)
+    parser.add_argument("--counters", default="TCC_READ,TCC_REQ,TCC_BUSY",
+                        help="comma-separated TCC counters for the device sampler")
     parser.add_argument("--seed", type=int, default=20261211)
     parser.add_argument("--out", default="results/tcc_counter_visibility_01")
     parser.add_argument("--train-summary", default=None,
@@ -154,6 +156,9 @@ def main() -> int:
         parser.error("--device must be nonnegative, --runs >= 2, and --slots even and >= 8")
     if args.slot_ms < 250 or args.period_ms < 20:
         parser.error("--slot-ms must be >= 250 and --period-ms >= 20")
+    counters = sorted(set(name.strip() for name in args.counters.split(",") if name.strip()))
+    if not counters or any(not name.startswith("TCC_") for name in counters):
+        parser.error("--counters must be a comma-separated list of TCC_* names")
 
     root = Path(__file__).resolve().parents[1]
     out_dir = Path(args.out).resolve()
@@ -179,6 +184,7 @@ def main() -> int:
         "balanced_active_idle_slots": args.slots,
         "slot_ms": args.slot_ms,
         "counter_period_ms": args.period_ms,
+        "counters": counters,
         "measurement_seconds_per_run": seconds,
         "minimum_scheduled_measurement_seconds": seconds * total_runs,
         "method": "ROCprofiler-SDK device counting service called from a normal user process; sampler launches no GPU kernels",
@@ -246,6 +252,7 @@ def main() -> int:
             str(monitor_bin), "--device", str(args.device),
             "--seconds", f"{total_seconds:.6f}",
             "--period-ms", str(args.period_ms),
+            "--counters", ",".join(counters),
             "--out", str(run_dir / "samples.csv"),
             "--ready-file", str(monitor_ready),
             "--start-file", str(start_path),
