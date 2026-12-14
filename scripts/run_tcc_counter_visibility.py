@@ -269,8 +269,11 @@ def main() -> int:
         try:
             with (run_dir / "monitor.log").open("w", encoding="utf-8") as monitor_log, \
                  (run_dir / "victim.log").open("w", encoding="utf-8") as victim_log:
+                monitor_env = os.environ.copy()
+                monitor_env["TCC_COUNTERS"] = ",".join(counters)
                 monitor = subprocess.Popen(monitor_cmd, cwd=run_dir,
-                                           stdout=monitor_log, stderr=subprocess.STDOUT)
+                                           stdout=monitor_log, stderr=subprocess.STDOUT,
+                                           env=monitor_env)
                 wait_ready(monitor_ready, monitor, 120, "device counter sampler")
                 victim = subprocess.Popen(victim_cmd, cwd=run_dir,
                                           stdout=victim_log, stderr=subprocess.STDOUT)

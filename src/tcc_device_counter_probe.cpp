@@ -35,11 +35,25 @@ rocprofiler_agent_id_t g_agent{};
 rocprofiler_buffer_id_t g_buffer{};
 rocprofiler_profile_config_id_t g_profile{};
 bool g_context_started = false;
+bool g_tool_initialized = false;
 int g_device_ordinal = 0;
 rocprofiler_status_t g_device_profile_status = ROCPROFILER_STATUS_SUCCESS;
 std::map<uint64_t, std::string> g_counter_names;
 std::set<std::string> g_requested_counters{
     "TCC_READ", "TCC_REQ", "TCC_BUSY"};
+
+std::set<std::string> requested_counters_from_environment() {
+  const char* setting = std::getenv("TCC_COUNTERS");
+  if (!setting || !*setting) return g_requested_counters;
+  std::set<std::string> result;
+  std::stringstream stream(setting);
+  std::string name;
+  while (std::getline(stream, name, ',')) {
+    if (!name.empty()) result.insert(name);
+  }
+  return result.empty() ? g_requested_counters : result;
+}
+
 struct CounterDimension {
   std::string name;
   rocprofiler_counter_dimension_id_t id{};
@@ -100,7 +114,7 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
   }
   g_agent = gpu_agents[static_cast<size_t>(g_device_ordinal)].id;
 
-  const auto& wanted = g_requested_counters;
+  const auto wanted = requested_counters_from_environment();
   std::vector<rocprofiler_counter_id_t> selected;
   auto counter_callback = [](rocprofiler_agent_id_t,
                              rocprofiler_counter_id_t* counters, size_t count,
@@ -155,6 +169,16 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
     std::fprintf(stderr, "ERROR: %s\n", g_init_error.c_str());
     return 1;
   }
+  for (const auto& name : wanted) {
+    const bool found = std::any_of(
+        g_counter_names.begin(), g_counter_names.end(),
+        [&name](const auto& item) { return item.second == name; });
+    if (!found) {
+      g_init_error = "requested TCC counter is unavailable: " + name;
+      std::fprintf(stderr, "ERROR: %s\n", g_init_error.c_str());
+      return 1;
+    }
+  }
 
   if (!check_status(rocprofiler_create_profile_config(
                         g_agent, selected.data(), selected.size(), &g_profile),
@@ -198,6 +222,7 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
                    dimension.instance_size);
     }
   }
+  g_tool_initialized = true;
   return 0;
 }
 
@@ -425,11 +450,17 @@ int main(int argc, char** argv) {
   meta.flush();
 
   const auto configured = rocprofiler_force_configure(&rocprofiler_configure);
-  if (configured != ROCPROFILER_STATUS_SUCCESS || !g_context_started) {
+  if (!g_tool_initialized || !g_context_started) {
     std::fprintf(stderr, "ERROR: device counter tool initialization failed, "
                          "status=%d detail=%s\n",
                  static_cast<int>(configured), g_init_error.c_str());
     return 3;
+  }
+  if (configured != ROCPROFILER_STATUS_SUCCESS) {
+    std::fprintf(stderr,
+                 "WARNING: force-configure returned status=%d after the "
+                 "device counter context started; continuing\n",
+                 static_cast<int>(configured));
   }
   const hipError_t hip_status = hipSetDevice(device);
   if (hip_status != hipSuccess) {
