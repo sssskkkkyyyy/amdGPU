@@ -50,6 +50,41 @@ def read_signals(path: Path) -> dict[str, dict[int, tuple[int, float]]]:
     return result
 
 
+def read_active_dispatches(path: Path) -> list[int]:
+    if not path.is_file():
+        return []
+    with path.open(newline="", encoding="utf-8") as stream:
+        return [int(row["kernel_dispatches"])
+                for row in csv.DictReader(stream) if row["label"] == "active"]
+
+
+def slot_event_totals(start_epoch: float, slots: list[tuple[str, float]],
+                      samples: dict[int, tuple[int, float]]) -> tuple[float, float]:
+    """Attribute monotonic counter increments to active or idle slots."""
+    ordered = sorted(samples.items())
+    active_delta = 0.0
+    idle_delta = 0.0
+    previous_value: float | None = None
+    slot_index = 0
+    slot_start = start_epoch
+    for _, (timestamp, value) in ordered:
+        if previous_value is not None:
+            delta = max(0.0, value - previous_value)
+            sample_epoch = timestamp / 1e9
+            while (slot_index < len(slots) and
+                   sample_epoch >= slot_start + slots[slot_index][1]):
+                slot_start += slots[slot_index][1]
+                slot_index += 1
+            if (delta and slot_index < len(slots) and
+                    sample_epoch >= start_epoch):
+                if slots[slot_index][0] == "active":
+                    active_delta += delta
+                else:
+                    idle_delta += delta
+        previous_value = value
+    return active_delta, idle_delta
+
+
 def slot_feature_values(start_epoch: float, slots: list[tuple[str, float]],
                         samples: dict[int, tuple[int, float]],
                         transform: str) -> tuple[list[float], list[float]]:
@@ -90,7 +125,17 @@ def analyze_run_rows(out_dir: Path) -> list[dict]:
         start_epoch = float(metadata["start_epoch"])
         slots = read_schedule(run_dir / "schedule.csv")
         signals = read_signals(samples_path)
+        active_dispatches = read_active_dispatches(run_dir / "victim.csv")
+        active_dispatch_count = sum(active_dispatches)
+        active_dispatch_median = median([float(x) for x in active_dispatches])
+        active_seconds = sum(duration for label, duration in slots if label == "active")
+        idle_seconds = sum(duration for label, duration in slots if label == "idle")
         for counter_name, samples in sorted(signals.items()):
+            active_delta, idle_delta = slot_event_totals(start_epoch, slots, samples)
+            corrected_delta_per_dispatch = (
+                (active_delta - idle_delta * active_seconds / idle_seconds) /
+                active_dispatch_count
+                if active_dispatch_count and idle_seconds else None)
             for transform in ("raw", "positive_delta"):
                 active, idle = slot_feature_values(start_epoch, slots, samples, transform)
                 score = auc_high(active, idle)
@@ -107,6 +152,11 @@ def analyze_run_rows(out_dir: Path) -> list[dict]:
                     "active_median": median(active),
                     "idle_median": median(idle),
                     "auc_high": score,
+                    "active_dispatch_count": active_dispatch_count,
+                    "active_dispatch_per_slot_median": active_dispatch_median,
+                    "active_counter_delta": active_delta,
+                    "idle_counter_delta": idle_delta,
+                    "active_minus_idle_delta_per_dispatch": corrected_delta_per_dispatch,
                 })
     return run_rows
 
@@ -130,58 +180,96 @@ def summarize(run_rows: list[dict]) -> list[dict]:
 
 
 def summarize_patterns(run_rows: list[dict]) -> list[dict]:
-    """Compare active-slot features across independent victim processes."""
-    values: dict[str, dict[str, list[float]]] = {}
+    """Compare read_t and read_s using whole runs as independent units."""
+    values: dict[tuple[str, str, str], dict[str, list[dict]]] = {}
     for row in run_rows:
-        if row["counter"] != "TCC_BUSY" or row["feature"] != "positive_delta":
-            continue
         condition = row["condition"]
         if condition not in ("read_t", "read_s", "sham"):
             continue
-        size = str(row["working_set_mib"])
-        values.setdefault(size, {}).setdefault(condition, []).append(
-            float(row["active_median"]))
-    output = []
-    for size, groups in sorted(values.items(), key=lambda item: int(item[0])):
-        t = groups.get("read_t", [])
-        s = groups.get("read_s", [])
-        sham = groups.get("sham", [])
-        if len(t) < 2 or len(s) < 2:
-            continue
-        auc_s_high = auc_high(s, t)
+        key = (str(row["working_set_mib"]), row["counter"], row["feature"])
+        values.setdefault(key, {}).setdefault(condition, []).append(row)
+
+    def loo_threshold(t: list[float], s: list[float]) -> tuple[int, int, int]:
         correct = 0
-        tests = 0
-        # Leave one entire process out at a time. Fit only if training ranges
-        # are separable, then classify the held-out process.
+        classified = 0
+        total = len(t) + len(s)
+
+        def classify(train_t: list[float], train_s: list[float], value: float,
+                     expected: str) -> bool | None:
+            median_t, median_s = median(train_t), median(train_s)
+            if median_t == median_s:
+                return None
+            t_is_higher = median_t > median_s
+            if t_is_higher and min(train_t) > max(train_s):
+                threshold = (min(train_t) + max(train_s)) / 2
+            elif not t_is_higher and max(train_t) < min(train_s):
+                threshold = (max(train_t) + min(train_s)) / 2
+            else:
+                threshold = (median_t + median_s) / 2
+            predicted_t = (value > threshold) == t_is_higher
+            return predicted_t == (expected == "read_t")
+
         for held in range(len(t)):
             train_t = t[:held] + t[held + 1:]
-            train_s = s
-            if max(train_t) < min(train_s):
-                threshold = (max(train_t) + min(train_s)) / 2
-                correct += t[held] < threshold
-                tests += 1
+            result = classify(train_t, s, t[held], "read_t")
+            if result is not None:
+                correct += result
+                classified += 1
         for held in range(len(s)):
             train_t = t
             train_s = s[:held] + s[held + 1:]
-            if max(train_t) < min(train_s):
-                threshold = (max(train_t) + min(train_s)) / 2
-                correct += s[held] > threshold
-                tests += 1
-        output.append({
-            "working_set_mib": int(size), "independent_runs_per_pattern": min(len(t), len(s)),
-            "TCC_BUSY_positive_delta_auc_S_high": auc_s_high,
-            "read_t_active_median": median(t), "read_s_active_median": median(s),
-            "read_t_range_min": min(t), "read_t_range_max": max(t),
-            "read_s_range_min": min(s), "read_s_range_max": max(s),
-            "leave_one_run_out_correct": correct,
-            "leave_one_run_out_total": tests,
-            "leave_one_run_out_tested": tests == len(t) + len(s),
-            "sham_median": median(sham),
-            "sham_run_auc_median": median([
-                float(r["auc_high"]) for r in run_rows
-                if r["condition"] == "sham" and str(r["working_set_mib"]) == size
-                and r["counter"] == "TCC_BUSY" and r["feature"] == "positive_delta"]),
-        })
+            result = classify(train_t, train_s, s[held], "read_s")
+            if result is not None:
+                correct += result
+                classified += 1
+        return correct, classified, total
+
+    output = []
+    for (size, counter, feature), groups in sorted(
+            values.items(), key=lambda item: (int(item[0][0]), item[0][1], item[0][2])):
+        t_rows = groups.get("read_t", [])
+        s_rows = groups.get("read_s", [])
+        sham_rows = groups.get("sham", [])
+        if len(t_rows) < 2 or len(s_rows) < 2:
+            continue
+        run_score_options = {
+            "within_run_active_idle_auc": lambda row: float(row["auc_high"]),
+            "active_minus_idle_median": lambda row: (
+                float(row["active_median"]) - float(row["idle_median"])),
+            "active_minus_idle_delta_per_dispatch": lambda row: row.get(
+                "active_minus_idle_delta_per_dispatch"),
+        }
+        for score_name, score_fn in run_score_options.items():
+            if score_name == "active_minus_idle_delta_per_dispatch" and feature != "raw":
+                continue
+            t = [value for row in t_rows if (value := score_fn(row)) is not None]
+            s = [value for row in s_rows if (value := score_fn(row)) is not None]
+            sham = [value for row in sham_rows if (value := score_fn(row)) is not None]
+            if len(t) < 2 or len(s) < 2:
+                continue
+            auc_s_high = auc_high(s, t)
+            correct, classified, total = loo_threshold(t, s)
+            output.append({
+                "working_set_mib": int(size), "counter": counter, "feature": feature,
+                "run_score": score_name,
+                "independent_runs_per_pattern": min(len(t), len(s)),
+                "auc_read_s_higher": auc_s_high,
+                "read_t_score_median": median(t), "read_s_score_median": median(s),
+                "read_t_range_min": min(t), "read_t_range_max": max(t),
+                "read_s_range_min": min(s), "read_s_range_max": max(s),
+                "read_t_active_dispatches_per_run_median": median([
+                    float(row["active_dispatch_count"]) for row in t_rows]),
+                "read_s_active_dispatches_per_run_median": median([
+                    float(row["active_dispatch_count"]) for row in s_rows]),
+                "leave_one_run_out_correct": correct,
+                "leave_one_run_out_classified": classified,
+                "leave_one_run_out_total": total,
+                "leave_one_run_out_accuracy_classified": (
+                    correct / classified if classified else None),
+                "sham_score_median": median(sham),
+                "sham_active_idle_auc_median": median([
+                    float(r["auc_high"]) for r in sham_rows]),
+            })
     return output
 
 
@@ -240,7 +328,10 @@ def main() -> int:
             "w", newline="", encoding="utf-8") as stream:
         fields = ("run_id", "condition", "working_set_mib", "counter", "feature",
                   "active_slots_with_samples", "idle_slots_with_samples",
-                  "active_median", "idle_median", "auc_high")
+                  "active_median", "idle_median", "auc_high",
+                  "active_dispatch_count", "active_dispatch_per_slot_median",
+                  "active_counter_delta", "idle_counter_delta",
+                  "active_minus_idle_delta_per_dispatch")
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore",
                                 lineterminator="\n")
         writer.writeheader()
@@ -251,13 +342,16 @@ def main() -> int:
                                        indent=2, sort_keys=True) + "\n",
                             encoding="utf-8")
     with (out_dir / "pattern_run_summary.csv").open("w", newline="", encoding="utf-8") as stream:
-        fields = ("working_set_mib", "independent_runs_per_pattern",
-                  "TCC_BUSY_positive_delta_auc_S_high", "read_t_active_median",
-                  "read_s_active_median", "read_t_range_min", "read_t_range_max",
+        fields = ("working_set_mib", "counter", "feature", "run_score",
+                  "independent_runs_per_pattern", "auc_read_s_higher",
+                  "read_t_score_median", "read_s_score_median",
+                  "read_t_range_min", "read_t_range_max",
                   "read_s_range_min", "read_s_range_max",
-                  "leave_one_run_out_correct", "leave_one_run_out_total",
-                  "leave_one_run_out_tested",
-                  "sham_median", "sham_run_auc_median")
+                  "read_t_active_dispatches_per_run_median",
+                  "read_s_active_dispatches_per_run_median",
+                  "leave_one_run_out_correct", "leave_one_run_out_classified",
+                  "leave_one_run_out_total", "leave_one_run_out_accuracy_classified",
+                  "sham_score_median", "sham_active_idle_auc_median")
         writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
         writer.writeheader()
         writer.writerows(pattern_rows)
@@ -277,7 +371,7 @@ def main() -> int:
         "`sham` uses matching randomized labels without victim kernels.",
         "The 1 MiB condition is a negative control because both patterns traverse the same addresses in the same effective order.",
         "Higher counter values predict active for `auc_high`; positive_delta is included in case the SDK returns cumulative samples.",
-        "Pattern AUC and leave-one-run-out thresholds use each complete process run as the unit.",
+        "Access-pattern summaries compare read_t and read_s using complete runs as units. Scores include within-run active-versus-idle AUC, active-minus-idle median, and background-corrected active-minus-idle counter increments per victim kernel dispatch. Leave-one-run-out learns direction and threshold from training runs only.",
         f"Sampler logs with SYS_PERFMON lock warning: {perfmon_warnings}/{len(monitor_logs)}.",
         f"Sampler effective capabilities: {environment.get('CapEff', 'unavailable')}.",
         "Counter values were collected without exclusive GPU profiling lock when the warning was present; interpret the result under this degraded device-wide collection mode.",
@@ -291,12 +385,22 @@ def main() -> int:
         )
     lines.extend(["", "## Cross-run access-pattern comparison", ""])
     for row in pattern_rows:
+        loo_accuracy = row["leave_one_run_out_accuracy_classified"]
+        loo_text = (f"{row['leave_one_run_out_correct']}/"
+                    f"{row['leave_one_run_out_classified']} correct; "
+                    f"{row['leave_one_run_out_classified']}/"
+                    f"{row['leave_one_run_out_total']} classifiable"
+                    if loo_accuracy is not None else
+                    f"not classifiable ({row['leave_one_run_out_classified']}/"
+                    f"{row['leave_one_run_out_total']} runs had a trainable threshold)")
         lines.append(
-            f"- {row['working_set_mib']} MiB TCC_BUSY positive-delta active median: "
-            f"T={row['read_t_active_median']:.6g}, S={row['read_s_active_median']:.6g}; "
-            f"AUC(S higher)={row['TCC_BUSY_positive_delta_auc_S_high']:.3f}; "
-            f"leave-one-run-out={row['leave_one_run_out_correct']}/"
-            f"{row['leave_one_run_out_total']}; sham median={row['sham_median']:.6g}."
+            f"- {row['working_set_mib']} MiB / {row['counter']} / {row['feature']} "
+            f"{row['run_score']}: T median={row['read_t_score_median']:.6g}, "
+            f"S median={row['read_s_score_median']:.6g}; AUC(S higher)="
+            f"{row['auc_read_s_higher']:.3f}; leave-one-run-out={loo_text}; "
+            f"dispatches/run T={row['read_t_active_dispatches_per_run_median']:.0f}, "
+            f"S={row['read_s_active_dispatches_per_run_median']:.0f}; "
+            f"sham median={row['sham_score_median'] if row['sham_score_median'] is not None else 'n/a'}."
         )
     if args.train_summary:
         lines.extend(["", f"## Frozen threshold from {args.train_summary}", ""])

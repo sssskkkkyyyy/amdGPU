@@ -143,6 +143,10 @@ def main() -> int:
                         help="balanced active/idle slots per run; default 32")
     parser.add_argument("--slot-ms", type=int, default=500)
     parser.add_argument("--period-ms", type=int, default=100)
+    parser.add_argument("--dispatches-per-active-slot", type=int, default=0,
+                        help="fixed active-slot kernel count; 0 runs for the full slot")
+    parser.add_argument("--working-sets", default="1,16,64",
+                        help="comma-separated working-set sizes in MiB (allowed: 1,16,64)")
     parser.add_argument("--counters", default="TCC_READ,TCC_REQ,TCC_BUSY",
                         help="comma-separated TCC counters for the device sampler")
     parser.add_argument("--seed", type=int, default=20261211)
@@ -156,9 +160,18 @@ def main() -> int:
         parser.error("--device must be nonnegative, --runs >= 2, and --slots even and >= 8")
     if args.slot_ms < 250 or args.period_ms < 20:
         parser.error("--slot-ms must be >= 250 and --period-ms >= 20")
+    if args.dispatches_per_active_slot < 0:
+        parser.error("--dispatches-per-active-slot must be nonnegative")
     counters = sorted(set(name.strip() for name in args.counters.split(",") if name.strip()))
     if not counters or any(not name.startswith("TCC_") for name in counters):
         parser.error("--counters must be a comma-separated list of TCC_* names")
+    try:
+        working_sets = sorted(set(int(value.strip()) for value in args.working_sets.split(",")
+                                  if value.strip()))
+    except ValueError:
+        parser.error("--working-sets must be a comma-separated list from 1,16,64")
+    if not working_sets or any(value not in (1, 16, 64) for value in working_sets):
+        parser.error("--working-sets accepts only 1, 16, and/or 64")
 
     root = Path(__file__).resolve().parents[1]
     out_dir = Path(args.out).resolve()
@@ -166,7 +179,7 @@ def main() -> int:
         parser.error("--out must be a child directory of the repository")
     seconds = args.slots * args.slot_ms / 1000.0
     conditions = [(mode, mib, repetition)
-                  for mib in (1, 16, 64)
+                  for mib in working_sets
                   for mode in ("read_t", "read_s", "sham")
                   for repetition in range(1, args.runs + 1)]
     total_runs = len(conditions)
@@ -177,12 +190,13 @@ def main() -> int:
         "device": args.device,
         "runs_per_condition_and_working_set": args.runs,
         "conditions": ["read_t", "read_s", "sham"],
-        "working_set_mib": [1, 16, 64],
+        "working_set_mib": working_sets,
         "condition_run_order": [f"{mode}_{mib}m_r{repetition}"
                                 for mode, mib, repetition in run_order],
         "slots_per_run": args.slots,
         "balanced_active_idle_slots": args.slots,
         "slot_ms": args.slot_ms,
+        "dispatches_per_active_slot": args.dispatches_per_active_slot or None,
         "counter_period_ms": args.period_ms,
         "counters": counters,
         "measurement_seconds_per_run": seconds,
@@ -196,8 +210,8 @@ def main() -> int:
     if args.plan_only:
         print(json.dumps(plan, indent=2))
         print("commands:")
-        print("  python3 scripts/run_tcc_counter_visibility.py --device 0 --runs 8 --out results/tcc_pattern_visibility_01")
-        print("  python3 scripts/analyze_tcc_counter_visibility.py results/tcc_pattern_visibility_01")
+        print("  python3 scripts/run_tcc_counter_visibility.py --device 0 --runs 16 --working-sets 64 --slots 32 --slot-ms 1000 --period-ms 20 --dispatches-per-active-slot 3500 --counters TCC_HIT,TCC_MISS,TCC_READ --seed 20261215 --out results/tcc_cache_visibility_03")
+        print("  python3 scripts/analyze_tcc_counter_visibility.py results/tcc_cache_visibility_03")
         return 0
     if os.name != "posix":
         print("campaign execution requires Linux; use --plan-only on this host", file=sys.stderr)
@@ -260,7 +274,7 @@ def main() -> int:
         victim_cmd = [
             str(victim_bin), str(args.device), mode, str(schedule_path),
             str(start_path), str(victim_ready), str(run_dir / "victim.csv"),
-            str(mib * 1024 * 1024),
+            str(mib * 1024 * 1024), str(args.dispatches_per_active_slot),
         ]
         (run_dir / "commands.json").write_text(
             json.dumps({"monitor": monitor_cmd, "victim": victim_cmd}, indent=2) + "\n",
@@ -289,11 +303,23 @@ def main() -> int:
                 if monitor_code != 0 or victim_code != 0:
                     raise RuntimeError(
                         f"{run_id} failed: sampler_exit={monitor_code}, victim_exit={victim_code}")
+            with (run_dir / "victim.csv").open(newline="", encoding="utf-8") as stream:
+                active_dispatches = [
+                    int(row["kernel_dispatches"])
+                    for row in csv.DictReader(stream) if row["label"] == "active"]
+            if (args.dispatches_per_active_slot > 0 and mode != "sham" and
+                    any(count != args.dispatches_per_active_slot
+                        for count in active_dispatches)):
+                raise RuntimeError(
+                    f"{run_id} did not meet fixed dispatch count "
+                    f"{args.dispatches_per_active_slot} in every active slot")
             run_result = {
                 "run_id": run_id, "condition": mode, "working_set_mib": mib, "status": "complete",
                 "start_epoch": start_epoch, "scheduled_seconds": seconds,
                 "active_labels": labels.count("active"),
                 "idle_labels": labels.count("idle"),
+                "dispatches_per_active_slot": args.dispatches_per_active_slot or None,
+                "active_kernel_dispatches": active_dispatches,
                 "monitor_rows": max(0, sum(1 for _ in (run_dir / "samples.csv").open(encoding="utf-8")) - 1)
                 if (run_dir / "samples.csv").is_file() else 0,
                 "git_commit": git_commit(root),

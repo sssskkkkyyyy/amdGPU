@@ -91,9 +91,10 @@ double wait_for_start_file(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 7 && argc != 8) {
+  if (argc < 7 || argc > 9) {
     std::fprintf(stderr,
-                 "usage: %s DEVICE MODE SCHEDULE.csv START_FILE READY_FILE LOG.csv\n",
+                 "usage: %s DEVICE MODE SCHEDULE.csv START_FILE READY_FILE LOG.csv "
+                 "[WORKING_SET_BYTES] [DISPATCHES_PER_ACTIVE_SLOT]\n",
                  argv[0]);
     return 2;
   }
@@ -114,7 +115,8 @@ int main(int argc, char** argv) {
   }
 
   if (!hip_ok(hipSetDevice(device), "hipSetDevice")) return 3;
-  const size_t kBytes = argc == 8 ? std::stoull(argv[7]) : 64ull * 1024 * 1024;
+  const size_t kBytes = argc >= 8 ? std::stoull(argv[7]) : 64ull * 1024 * 1024;
+  const uint64_t dispatch_limit = argc >= 9 ? std::stoull(argv[8]) : 0;
   if (kBytes < (1ull << 20) || kBytes > (64ull << 20) ||
       (kBytes & (kBytes - 1))) return 2;
   constexpr unsigned int kThreads = 256;
@@ -163,7 +165,19 @@ int main(int argc, char** argv) {
         ++dispatches;
       } while (std::chrono::duration<double>(
                    std::chrono::system_clock::now().time_since_epoch()).count() <
-               slot_end);
+                   slot_end &&
+               (dispatch_limit == 0 || dispatches < dispatch_limit));
+      const double finish_seconds = std::chrono::duration<double>(
+          std::chrono::system_clock::now().time_since_epoch()).count();
+      if (dispatch_limit > 0 &&
+          (dispatches != dispatch_limit || finish_seconds > slot_end)) {
+        std::fprintf(stderr,
+                     "ERROR: fixed dispatch target missed at slot %zu: got %llu/%llu\n",
+                     slot_index, static_cast<unsigned long long>(dispatches),
+                     static_cast<unsigned long long>(dispatch_limit));
+        return 6;
+      }
+      wait_until(slot_end);
     } else {
       wait_until(slot_end);
     }
