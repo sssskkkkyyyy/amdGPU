@@ -23,9 +23,9 @@ GROUPS = {
 }
 
 
-def run_command(command: list[str]) -> dict:
+def run_command(command: list[str], timeout: int = 60) -> dict:
     try:
-        result = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
         return {
             "command": command,
             "exit_code": result.returncode,
@@ -65,11 +65,17 @@ def main() -> int:
 
     avail = shutil.which("rocprofv3-avail") or "/opt/rocm/bin/rocprofv3-avail"
     profiler = shutil.which("rocprofv3") or "/opt/rocm/bin/rocprofv3"
+    rocm_root = os.environ.get("ROCM_ROOT", "/opt/rocm")
+    hipcc = os.environ.get("HIPCC", f"{rocm_root}/bin/hipcc")
+    if not os.path.isfile(hipcc):
+        hipcc = shutil.which("hipcc") or hipcc
     binaries = {
         "rocprofv3_avail": {"path": avail, "exists": os.path.isfile(avail),
                              "executable": os.access(avail, os.X_OK)},
         "rocprofv3": {"path": profiler, "exists": os.path.isfile(profiler),
                       "executable": os.access(profiler, os.X_OK)},
+        "hipcc": {"path": hipcc, "exists": os.path.isfile(hipcc),
+                  "executable": os.access(hipcc, os.X_OK)},
     }
     (output / "tool_paths.json").write_text(
         json.dumps(binaries, indent=2) + "\n", encoding="utf-8")
@@ -93,6 +99,37 @@ def main() -> int:
             inventory = result
             break
 
+    inventory_method = "cli"
+    sdk_catalog_path = output / "sdk_counter_catalog.csv"
+    if inventory is None and binaries["hipcc"]["executable"]:
+        source = Path(__file__).resolve().parents[1] / "src" / "tcc_counter_inventory.cpp"
+        binary = output / "tcc_counter_inventory"
+        build_command = [hipcc, "-O2", "-std=c++17", str(source),
+                         "-lrocprofiler-sdk", "-o", str(binary)]
+        build_result = run_command(build_command, timeout=180)
+        build_result["stage"] = "sdk_api_build"
+        attempts.append(build_result)
+        (output / "build.log").write_text(
+            combined_output(build_result), encoding="utf-8")
+        if build_result["exit_code"] == 0:
+            api_command = [str(binary), "--device", str(args.device),
+                           "--out", str(sdk_catalog_path)]
+            api_result = run_command(api_command)
+            api_result["stage"] = "sdk_api_inventory"
+            attempts.append(api_result)
+            if api_result["exit_code"] == 0 and sdk_catalog_path.is_file():
+                with sdk_catalog_path.open(newline="", encoding="utf-8") as stream:
+                    sdk_rows = list(csv.DictReader(stream))
+                if sdk_rows:
+                    names_from_api = [row["counter_name"] for row in sdk_rows]
+                    inventory = {
+                        "command": api_command,
+                        "exit_code": api_result["exit_code"],
+                        "stdout": "\n".join(names_from_api),
+                        "stderr": api_result["stderr"],
+                    }
+                    inventory_method = "rocprofiler_sdk_api"
+
     (output / "inventory_attempts.json").write_text(
         json.dumps(attempts, indent=2) + "\n", encoding="utf-8")
     if inventory is None:
@@ -113,8 +150,16 @@ def main() -> int:
     names = sorted(set(COUNTER_PATTERN.findall(raw)))
     with (output / "tcc_catalog.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(("counter_name",))
-        writer.writerows((name,) for name in names)
+        writer.writerow(("counter_name", "counter_id", "instance_count"))
+        api_rows = {}
+        if sdk_catalog_path.is_file():
+            with sdk_catalog_path.open(newline="", encoding="utf-8") as api_stream:
+                api_rows = {row["counter_name"]: row
+                            for row in csv.DictReader(api_stream)}
+        for name in names:
+            row = api_rows.get(name, {})
+            writer.writerow((name, row.get("counter_id", ""),
+                             row.get("instance_count", "")))
 
     checks = []
     help_result = run_command([avail, "--help"])
@@ -138,10 +183,11 @@ def main() -> int:
     (output / "status.json").write_text(
         json.dumps({"status": "complete", "device": args.device,
                     "counter_count": len(names),
+                    "inventory_method": inventory_method,
                     "inventory_command": inventory["command"]}, indent=2) + "\n",
         encoding="utf-8")
     archive_path = archive_results(output)
-    print(f"TCC counters advertised: {len(names)}")
+    print(f"Available TCC counters found: {len(names)}")
     print(f"Catalog: {output / 'tcc_catalog.csv'}")
     print(f"Archive: {archive_path}")
     return 0
