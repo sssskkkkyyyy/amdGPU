@@ -629,6 +629,17 @@ test -f results/tcc_counter_semantics_02.tar.gz && echo ARCHIVE_READY
 
 ## 同进程与跨进程的 TCC 计数器对照（tcc_counter_scope_01）
 
+### MI210 计数器清单
+
+先记录当前 ROCm 安装实际列出的 TCC 事件。脚本只查询 profiler 的可用事件列表，若安装版本支持 `pmc-check`，还保存几组事件的静态兼容性检查输出。静态检查结果不能代替 device-counting 的实测采集。
+
+```bash
+git -c http.version=HTTP/1.1 pull --ff-only
+python3 scripts/inventory_tcc_counters.py --device 0 --out results/tcc_inventory_01
+```
+
+成功时发送 `results/tcc_inventory_01.tar.gz`。若清单查询失败，发送 `results/tcc_inventory_01/inventory_attempts.json`。
+
 之前的跨进程实验由一个进程调用 ROCprofiler device-counting API，另一个进程发起 GPU 访存。`rocprofv3` 单进程 dispatch profiling 不能作为严格对照，因为它使用不同的计数器采集路径和时间窗口。本实验在两种拓扑中使用同一 device-counting sampler、同一组 `TCC_READ/TCC_REQ/TCC_BUSY`、同一读 kernel 和相同的随机 active/idle 时隙：
 
 - `local_read_t`：计数器采样进程同时在工作线程中执行读 kernel；`local_sham` 保留同进程结构和时隙，但不发 kernel。
