@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import random
 import statistics
 import tarfile
 from pathlib import Path
@@ -23,6 +24,24 @@ def auc_high(positive: list[float], negative: list[float]) -> float | None:
         for n in negative:
             wins += 1.0 if p > n else (0.5 if p == n else 0.0)
     return wins / (len(positive) * len(negative))
+
+
+def bootstrap_median_difference(positive: list[float], negative: list[float],
+                                repetitions: int = 20000,
+                                seed: int = 20261214) -> tuple[float, float]:
+    """Percentile CI for median(positive)-median(negative), resampling runs."""
+    rng = random.Random(seed)
+    differences = []
+    for _ in range(repetitions):
+        sample_negative = [rng.choice(negative) for _ in negative]
+        sample_positive = [rng.choice(positive) for _ in positive]
+        differences.append(statistics.median(sample_positive) -
+                           statistics.median(sample_negative))
+    differences.sort()
+    lower = differences[int(0.025 * repetitions)]
+    upper = differences[min(repetitions - 1,
+                            int(0.975 * repetitions) - 1)]
+    return lower, upper
 
 
 def read_schedule(path: Path) -> list[tuple[str, float]]:
@@ -249,12 +268,16 @@ def summarize_patterns(run_rows: list[dict]) -> list[dict]:
                 continue
             auc_s_high = auc_high(s, t)
             correct, classified, total = loo_threshold(t, s)
+            ci_low, ci_high = bootstrap_median_difference(s, t)
             output.append({
                 "working_set_mib": int(size), "counter": counter, "feature": feature,
                 "run_score": score_name,
                 "independent_runs_per_pattern": min(len(t), len(s)),
                 "auc_read_s_higher": auc_s_high,
                 "read_t_score_median": median(t), "read_s_score_median": median(s),
+                "median_difference_read_s_minus_read_t": median(s) - median(t),
+                "bootstrap95_difference_low": ci_low,
+                "bootstrap95_difference_high": ci_high,
                 "read_t_range_min": min(t), "read_t_range_max": max(t),
                 "read_s_range_min": min(s), "read_s_range_max": max(s),
                 "read_t_active_dispatches_per_run_median": median([
@@ -345,6 +368,8 @@ def main() -> int:
         fields = ("working_set_mib", "counter", "feature", "run_score",
                   "independent_runs_per_pattern", "auc_read_s_higher",
                   "read_t_score_median", "read_s_score_median",
+                  "median_difference_read_s_minus_read_t",
+                  "bootstrap95_difference_low", "bootstrap95_difference_high",
                   "read_t_range_min", "read_t_range_max",
                   "read_s_range_min", "read_s_range_max",
                   "read_t_active_dispatches_per_run_median",
@@ -371,7 +396,7 @@ def main() -> int:
         "`sham` uses matching randomized labels without victim kernels.",
         "The 1 MiB condition is a negative control because both patterns traverse the same addresses in the same effective order.",
         "Higher counter values predict active for `auc_high`; positive_delta is included in case the SDK returns cumulative samples.",
-        "Access-pattern summaries compare read_t and read_s using complete runs as units. Scores include within-run active-versus-idle AUC, active-minus-idle median, and background-corrected active-minus-idle counter increments per victim kernel dispatch. Leave-one-run-out learns direction and threshold from training runs only.",
+        "Access-pattern summaries compare read_t and read_s using complete runs as units. Scores include within-run active-versus-idle AUC, active-minus-idle median, and background-corrected active-minus-idle counter increments per victim kernel dispatch. Leave-one-run-out learns direction and threshold from training runs only. Bootstrap confidence intervals resample whole runs, not slots or samples.",
         f"Sampler logs with SYS_PERFMON lock warning: {perfmon_warnings}/{len(monitor_logs)}.",
         f"Sampler effective capabilities: {environment.get('CapEff', 'unavailable')}.",
         "Counter values were collected without exclusive GPU profiling lock when the warning was present; interpret the result under this degraded device-wide collection mode.",
@@ -396,7 +421,10 @@ def main() -> int:
         lines.append(
             f"- {row['working_set_mib']} MiB / {row['counter']} / {row['feature']} "
             f"{row['run_score']}: T median={row['read_t_score_median']:.6g}, "
-            f"S median={row['read_s_score_median']:.6g}; AUC(S higher)="
+            f"S median={row['read_s_score_median']:.6g}; "
+            f"median(S-T)={row['median_difference_read_s_minus_read_t']:.6g}, "
+            f"bootstrap95=[{row['bootstrap95_difference_low']:.6g},"
+            f"{row['bootstrap95_difference_high']:.6g}]; AUC(S higher)="
             f"{row['auc_read_s_higher']:.3f}; leave-one-run-out={loo_text}; "
             f"dispatches/run T={row['read_t_active_dispatches_per_run_median']:.0f}, "
             f"S={row['read_s_active_dispatches_per_run_median']:.0f}; "
