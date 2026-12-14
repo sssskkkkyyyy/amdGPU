@@ -77,8 +77,8 @@ def read_active_dispatches(path: Path) -> list[int]:
                 for row in csv.DictReader(stream) if row["label"] == "active"]
 
 
-def read_active_work(path: Path) -> list[tuple[int, float | None]]:
-    """Return active-slot dispatch counts and host-side loop elapsed time."""
+def read_active_work(path: Path) -> list[tuple[int, float | None, int, float]]:
+    """Return active-slot dispatch counts, host time, and sampled HIP event time."""
     if not path.is_file():
         return []
     with path.open(newline="", encoding="utf-8") as stream:
@@ -86,7 +86,9 @@ def read_active_work(path: Path) -> list[tuple[int, float | None]]:
         if "host_work_elapsed_us" not in (rows.fieldnames or []):
             return []
         return [(int(row["kernel_dispatches"]),
-                 float(row["host_work_elapsed_us"]))
+                 float(row["host_work_elapsed_us"]),
+                 int(row.get("gpu_event_sample_count") or 0),
+                 float(row.get("gpu_event_elapsed_us") or 0.0))
                 for row in rows if row["label"] == "active"]
 
 
@@ -161,11 +163,19 @@ def analyze_run_rows(out_dir: Path) -> list[dict]:
         active_work = read_active_work(run_dir / "victim.csv")
         active_dispatch_count = sum(active_dispatches)
         active_dispatch_median = median([float(x) for x in active_dispatches])
-        active_host_work_us = sum(elapsed for count, elapsed in active_work
+        active_host_work_us = sum(elapsed for count, elapsed, _, _ in active_work
                                   if count > 0 and elapsed is not None)
         active_host_work_us_per_dispatch = (
             active_host_work_us / active_dispatch_count
             if active_dispatch_count and active_work else None)
+        active_gpu_event_samples = sum(count for _, _, count, _ in active_work)
+        active_gpu_event_elapsed_us = sum(elapsed for _, _, _, elapsed in active_work)
+        active_gpu_kernel_event_sample_mean_us = (
+            active_gpu_event_elapsed_us / active_gpu_event_samples
+            if active_gpu_event_samples else None)
+        estimated_gpu_work_us = (
+            active_gpu_kernel_event_sample_mean_us * active_dispatch_count
+            if active_gpu_kernel_event_sample_mean_us is not None else None)
         active_seconds = sum(duration for label, duration in slots if label == "active")
         idle_seconds = sum(duration for label, duration in slots if label == "idle")
         for counter_name, samples in sorted(signals.items()):
@@ -178,6 +188,10 @@ def analyze_run_rows(out_dir: Path) -> list[dict]:
                 (active_delta - idle_delta * active_seconds / idle_seconds) /
                 active_host_work_us
                 if active_host_work_us > 0 and idle_seconds else None)
+            corrected_delta_per_gpu_work_us = (
+                (active_delta - idle_delta * active_seconds / idle_seconds) /
+                estimated_gpu_work_us
+                if estimated_gpu_work_us and idle_seconds else None)
             for transform in ("raw", "positive_delta"):
                 active, idle = slot_feature_values(start_epoch, slots, samples, transform)
                 score = auc_high(active, idle)
@@ -198,10 +212,14 @@ def analyze_run_rows(out_dir: Path) -> list[dict]:
                     "active_dispatch_per_slot_median": active_dispatch_median,
                     "active_host_work_elapsed_us": active_host_work_us or None,
                     "active_host_work_us_per_dispatch": active_host_work_us_per_dispatch,
+                    "active_gpu_event_samples": active_gpu_event_samples,
+                    "active_gpu_event_elapsed_us": active_gpu_event_elapsed_us or None,
+                    "active_gpu_kernel_event_sample_mean_us": active_gpu_kernel_event_sample_mean_us,
                     "active_counter_delta": active_delta,
                     "idle_counter_delta": idle_delta,
                     "active_minus_idle_delta_per_dispatch": corrected_delta_per_dispatch,
                     "active_minus_idle_delta_per_host_work_us": corrected_delta_per_host_work_us,
+                    "active_minus_idle_delta_per_gpu_work_us": corrected_delta_per_gpu_work_us,
                 })
     return run_rows
 
@@ -287,10 +305,15 @@ def summarize_patterns(run_rows: list[dict]) -> list[dict]:
                 "active_minus_idle_delta_per_host_work_us"),
             "host_work_us_per_dispatch": lambda row: row.get(
                 "active_host_work_us_per_dispatch"),
+            "active_minus_idle_delta_per_estimated_gpu_work_us": lambda row: row.get(
+                "active_minus_idle_delta_per_gpu_work_us"),
+            "gpu_kernel_event_sample_mean_us": lambda row: row.get(
+                "active_gpu_kernel_event_sample_mean_us"),
         }
         for score_name, score_fn in run_score_options.items():
             if score_name in ("active_minus_idle_delta_per_dispatch",
-                              "active_minus_idle_delta_per_host_work_us") and feature != "raw":
+                              "active_minus_idle_delta_per_host_work_us",
+                              "active_minus_idle_delta_per_estimated_gpu_work_us") and feature != "raw":
                 continue
             t = [value for row in t_rows if (value := score_fn(row)) is not None]
             s = [value for row in s_rows if (value := score_fn(row)) is not None]
@@ -323,6 +346,14 @@ def summarize_patterns(run_rows: list[dict]) -> list[dict]:
                     float(row["active_host_work_us_per_dispatch"])
                     for row in s_rows
                     if row.get("active_host_work_us_per_dispatch") is not None]),
+                "read_t_gpu_kernel_event_sample_mean_us_median": median([
+                    float(row["active_gpu_kernel_event_sample_mean_us"])
+                    for row in t_rows
+                    if row.get("active_gpu_kernel_event_sample_mean_us") is not None]),
+                "read_s_gpu_kernel_event_sample_mean_us_median": median([
+                    float(row["active_gpu_kernel_event_sample_mean_us"])
+                    for row in s_rows
+                    if row.get("active_gpu_kernel_event_sample_mean_us") is not None]),
                 "leave_one_run_out_correct": correct,
                 "leave_one_run_out_classified": classified,
                 "leave_one_run_out_total": total,
@@ -393,9 +424,12 @@ def main() -> int:
                   "active_median", "idle_median", "auc_high",
                   "active_dispatch_count", "active_dispatch_per_slot_median",
                   "active_host_work_elapsed_us", "active_host_work_us_per_dispatch",
+                  "active_gpu_event_samples", "active_gpu_event_elapsed_us",
+                  "active_gpu_kernel_event_sample_mean_us",
                   "active_counter_delta", "idle_counter_delta",
                   "active_minus_idle_delta_per_dispatch",
-                  "active_minus_idle_delta_per_host_work_us")
+                  "active_minus_idle_delta_per_host_work_us",
+                  "active_minus_idle_delta_per_gpu_work_us")
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore",
                                 lineterminator="\n")
         writer.writeheader()
@@ -417,6 +451,8 @@ def main() -> int:
                   "read_s_active_dispatches_per_run_median",
                   "read_t_host_work_us_per_dispatch_median",
                   "read_s_host_work_us_per_dispatch_median",
+                  "read_t_gpu_kernel_event_sample_mean_us_median",
+                  "read_s_gpu_kernel_event_sample_mean_us_median",
                   "leave_one_run_out_correct", "leave_one_run_out_classified",
                   "leave_one_run_out_total", "leave_one_run_out_accuracy_classified",
                   "sham_score_median", "sham_active_idle_auc_median")
@@ -439,7 +475,7 @@ def main() -> int:
         "`sham` uses matching randomized labels without victim kernels.",
         "The 1 MiB condition is a negative control because both patterns traverse the same addresses in the same effective order.",
         "Higher counter values predict active for `auc_high`; positive_delta is included in case the SDK returns cumulative samples.",
-        "Access-pattern summaries compare read_t and read_s using complete runs as units. Scores include within-run active-versus-idle AUC, active-minus-idle median, background-corrected counter increments per victim kernel dispatch, and background-corrected increments per microsecond of host-side active dispatch-loop time. Host elapsed time includes launch and synchronization overhead; it is not device-only kernel duration. Leave-one-run-out learns direction and threshold from training runs only. Bootstrap confidence intervals resample whole runs, not slots or samples.",
+        "Access-pattern summaries compare read_t and read_s using complete runs as units. Scores include within-run active-versus-idle AUC, active-minus-idle median, background-corrected counter increments per victim kernel dispatch, and increments normalized by host-loop or sampled HIP-event GPU-kernel time. Host elapsed time includes launch and synchronization overhead; HIP event timing is sampled and estimates kernel duration, not whole-workload device busy time. Leave-one-run-out learns direction and threshold from training runs only. Bootstrap confidence intervals resample whole runs, not slots or samples.",
         f"Sampler logs with SYS_PERFMON lock warning: {perfmon_warnings}/{len(monitor_logs)}.",
         f"Sampler effective capabilities: {environment.get('CapEff', 'unavailable')}.",
         "Counter values were collected without exclusive GPU profiling lock when the warning was present; interpret the result under this degraded device-wide collection mode.",
@@ -463,6 +499,8 @@ def main() -> int:
                     f"{row['leave_one_run_out_total']} runs had a trainable threshold)")
         host_t = row["read_t_host_work_us_per_dispatch_median"]
         host_s = row["read_s_host_work_us_per_dispatch_median"]
+        gpu_t = row["read_t_gpu_kernel_event_sample_mean_us_median"]
+        gpu_s = row["read_s_gpu_kernel_event_sample_mean_us_median"]
         lines.append(
             f"- {row['working_set_mib']} MiB / {row['counter']} / {row['feature']} "
             f"{row['run_score']}: T median={row['read_t_score_median']:.6g}, "
@@ -475,6 +513,8 @@ def main() -> int:
             f"S={row['read_s_active_dispatches_per_run_median']:.0f}; "
             f"host_us/dispatch T={host_t if host_t is not None else 'n/a'}, "
             f"S={host_s if host_s is not None else 'n/a'}; "
+            f"sampled_HIP_event_mean_us/kernel T={gpu_t if gpu_t is not None else 'n/a'}, "
+            f"S={gpu_s if gpu_s is not None else 'n/a'}; "
             f"sham median={row['sham_score_median'] if row['sham_score_median'] is not None else 'n/a'}."
         )
     if args.train_summary:

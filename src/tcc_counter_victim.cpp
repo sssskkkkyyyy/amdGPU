@@ -91,10 +91,11 @@ double wait_for_start_file(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc < 7 || argc > 9) {
+  if (argc < 7 || argc > 10) {
     std::fprintf(stderr,
                  "usage: %s DEVICE MODE SCHEDULE.csv START_FILE READY_FILE LOG.csv "
-                 "[WORKING_SET_BYTES] [DISPATCHES_PER_ACTIVE_SLOT]\n",
+                 "[WORKING_SET_BYTES] [DISPATCHES_PER_ACTIVE_SLOT] "
+                 "[GPU_EVENT_SAMPLE_STRIDE]\n",
                  argv[0]);
     return 2;
   }
@@ -117,6 +118,7 @@ int main(int argc, char** argv) {
   if (!hip_ok(hipSetDevice(device), "hipSetDevice")) return 3;
   const size_t kBytes = argc >= 8 ? std::stoull(argv[7]) : 64ull * 1024 * 1024;
   const uint64_t dispatch_limit = argc >= 9 ? std::stoull(argv[8]) : 0;
+  const uint64_t gpu_event_sample_stride = argc >= 10 ? std::stoull(argv[9]) : 0;
   if (kBytes < (1ull << 20) || kBytes > (64ull << 20) ||
       (kBytes & (kBytes - 1))) return 2;
   constexpr unsigned int kThreads = 256;
@@ -135,6 +137,17 @@ int main(int argc, char** argv) {
       !hip_ok(hipDeviceSynchronize(), "pre-run synchronize"))
     return 3;
 
+  hipEvent_t gpu_event_start{};
+  hipEvent_t gpu_event_stop{};
+  if (gpu_event_sample_stride > 0) {
+    if (!hip_ok(hipEventCreate(&gpu_event_start), "create GPU timing start event"))
+      return 3;
+    if (!hip_ok(hipEventCreate(&gpu_event_stop), "create GPU timing stop event")) {
+      hipEventDestroy(gpu_event_start);
+      return 3;
+    }
+  }
+
   std::ofstream ready(ready_path);
   ready << "ready\n";
   ready.close();
@@ -147,7 +160,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "ERROR: cannot open victim log\n");
     return 4;
   }
-  log << "slot,label,mode,begin_epoch_ns,end_epoch_ns,kernel_dispatches,host_work_elapsed_us\n";
+  log << "slot,label,mode,begin_epoch_ns,end_epoch_ns,kernel_dispatches,"
+         "host_work_elapsed_us,gpu_event_sample_count,gpu_event_elapsed_us\n";
   for (size_t slot_index = 0; slot_index < slots.size(); ++slot_index) {
     const Slot& slot = slots[slot_index];
     const double slot_end = slot_start + slot.seconds;
@@ -155,15 +169,35 @@ int main(int argc, char** argv) {
     const int64_t begin_ns = epoch_ns();
     uint64_t dispatches = 0;
     double host_work_elapsed_us = 0.0;
+    uint64_t gpu_event_sample_count = 0;
+    double gpu_event_elapsed_us = 0.0;
     if (mode != "sham" && slot.label == "active") {
       const auto work_begin = std::chrono::steady_clock::now();
       do {
+        const bool sample_gpu_event =
+            gpu_event_sample_stride > 0 &&
+            (dispatches + 1) % gpu_event_sample_stride == 0;
+        if (sample_gpu_event &&
+            !hip_ok(hipEventRecord(gpu_event_start, 0), "record GPU timing start"))
+          return 5;
         hipLaunchKernelGGL(read_working_set, dim3(blocks), dim3(kThreads), 0, 0,
                            device_input, device_partial, elements, kPasses,
                            mode == "read_s" ? 0 : 1);
+        if (sample_gpu_event &&
+            !hip_ok(hipEventRecord(gpu_event_stop, 0), "record GPU timing stop"))
+          return 5;
         if (!hip_ok(hipGetLastError(), "launch read_working_set") ||
             !hip_ok(hipDeviceSynchronize(), "synchronize read_working_set"))
           return 5;
+        if (sample_gpu_event) {
+          float elapsed_ms = 0.0f;
+          if (!hip_ok(hipEventElapsedTime(&elapsed_ms, gpu_event_start,
+                                          gpu_event_stop),
+                      "read GPU event elapsed time"))
+            return 5;
+          gpu_event_elapsed_us += static_cast<double>(elapsed_ms) * 1000.0;
+          ++gpu_event_sample_count;
+        }
         ++dispatches;
       } while (std::chrono::duration<double>(
                    std::chrono::system_clock::now().time_since_epoch()).count() <
@@ -187,11 +221,16 @@ int main(int argc, char** argv) {
     }
     const int64_t end_ns = epoch_ns();
     log << slot_index << ',' << slot.label << ',' << mode << ',' << begin_ns << ','
-        << end_ns << ',' << dispatches << ',' << host_work_elapsed_us << '\n';
+        << end_ns << ',' << dispatches << ',' << host_work_elapsed_us << ','
+        << gpu_event_sample_count << ',' << gpu_event_elapsed_us << '\n';
     log.flush();
     slot_start = slot_end;
   }
   hip_ok(hipDeviceSynchronize(), "final synchronize");
+  if (gpu_event_start)
+    hip_ok(hipEventDestroy(gpu_event_start), "destroy GPU timing start event");
+  if (gpu_event_stop)
+    hip_ok(hipEventDestroy(gpu_event_stop), "destroy GPU timing stop event");
   hipFree(device_partial);
   hipFree(device_input);
   std::fprintf(stderr, "status=complete mode=%s slots=%zu\n", mode.c_str(),

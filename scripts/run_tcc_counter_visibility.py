@@ -145,6 +145,8 @@ def main() -> int:
     parser.add_argument("--period-ms", type=int, default=100)
     parser.add_argument("--dispatches-per-active-slot", type=int, default=0,
                         help="fixed active-slot kernel count; 0 runs for the full slot")
+    parser.add_argument("--gpu-event-sample-stride", type=int, default=0,
+                        help="time every Nth active kernel with HIP events; 0 disables device timing")
     parser.add_argument("--working-sets", default="1,16,64",
                         help="comma-separated working-set sizes in MiB (allowed: 1,16,64)")
     parser.add_argument("--counters", default="TCC_READ,TCC_REQ,TCC_BUSY",
@@ -160,8 +162,8 @@ def main() -> int:
         parser.error("--device must be nonnegative, --runs >= 2, and --slots even and >= 8")
     if args.slot_ms < 250 or args.period_ms < 20:
         parser.error("--slot-ms must be >= 250 and --period-ms >= 20")
-    if args.dispatches_per_active_slot < 0:
-        parser.error("--dispatches-per-active-slot must be nonnegative")
+    if args.dispatches_per_active_slot < 0 or args.gpu_event_sample_stride < 0:
+        parser.error("dispatch count and GPU event sample stride must be nonnegative")
     counters = sorted(set(name.strip() for name in args.counters.split(",") if name.strip()))
     if not counters or any(not name.startswith("TCC_") for name in counters):
         parser.error("--counters must be a comma-separated list of TCC_* names")
@@ -197,11 +199,14 @@ def main() -> int:
         "balanced_active_idle_slots": args.slots,
         "slot_ms": args.slot_ms,
         "dispatches_per_active_slot": args.dispatches_per_active_slot or None,
+        "gpu_event_sample_stride": args.gpu_event_sample_stride or None,
         "counter_period_ms": args.period_ms,
         "counters": counters,
         "measurement_seconds_per_run": seconds,
         "minimum_scheduled_measurement_seconds": seconds * total_runs,
         "method": "ROCprofiler-SDK device counting service called from a normal user process; sampler launches no GPU kernels",
+        "gpu_event_timing": (f"HIP events around every {args.gpu_event_sample_stride}th active kernel"
+                             if args.gpu_event_sample_stride else None),
         "victim": "separate HIP process; independent allocation; read_t repeatedly reuses each address; read_s scans the working set before reusing addresses",
         "sham": "separate HIP process with matching schedule labels but no kernels during slots",
         "git_commit": git_commit(root),
@@ -210,8 +215,8 @@ def main() -> int:
     if args.plan_only:
         print(json.dumps(plan, indent=2))
         print("commands:")
-        print("  python3 scripts/run_tcc_counter_visibility.py --device 0 --runs 16 --working-sets 64 --slots 32 --slot-ms 1000 --period-ms 20 --dispatches-per-active-slot 3500 --counters TCC_READ,TCC_REQ,TCC_BUSY --seed 20261217 --out results/tcc_busy_runtime_05")
-        print("  python3 scripts/analyze_tcc_counter_visibility.py results/tcc_busy_runtime_05")
+        print("  python3 scripts/run_tcc_counter_visibility.py --device 0 --runs 16 --working-sets 64 --slots 32 --slot-ms 1000 --period-ms 20 --dispatches-per-active-slot 3500 --gpu-event-sample-stride 128 --counters TCC_READ,TCC_REQ,TCC_BUSY --seed 20261218 --out results/tcc_busy_gpu_time_06")
+        print("  python3 scripts/analyze_tcc_counter_visibility.py results/tcc_busy_gpu_time_06")
         return 0
     if os.name != "posix":
         print("campaign execution requires Linux; use --plan-only on this host", file=sys.stderr)
@@ -275,6 +280,7 @@ def main() -> int:
             str(victim_bin), str(args.device), mode, str(schedule_path),
             str(start_path), str(victim_ready), str(run_dir / "victim.csv"),
             str(mib * 1024 * 1024), str(args.dispatches_per_active_slot),
+            str(args.gpu_event_sample_stride),
         ]
         (run_dir / "commands.json").write_text(
             json.dumps({"monitor": monitor_cmd, "victim": victim_cmd}, indent=2) + "\n",
@@ -304,21 +310,34 @@ def main() -> int:
                     raise RuntimeError(
                         f"{run_id} failed: sampler_exit={monitor_code}, victim_exit={victim_code}")
             with (run_dir / "victim.csv").open(newline="", encoding="utf-8") as stream:
-                active_dispatches = [
-                    int(row["kernel_dispatches"])
-                    for row in csv.DictReader(stream) if row["label"] == "active"]
+                victim_rows = list(csv.DictReader(stream))
+            active_rows = [row for row in victim_rows if row["label"] == "active"]
+            active_dispatches = [int(row["kernel_dispatches"]) for row in active_rows]
             if (args.dispatches_per_active_slot > 0 and mode != "sham" and
                     any(count != args.dispatches_per_active_slot
                         for count in active_dispatches)):
                 raise RuntimeError(
                     f"{run_id} did not meet fixed dispatch count "
                     f"{args.dispatches_per_active_slot} in every active slot")
+            if args.gpu_event_sample_stride > 0:
+                for row in active_rows:
+                    expected_samples = (
+                        int(row["kernel_dispatches"]) // args.gpu_event_sample_stride
+                        if mode != "sham" else 0)
+                    if int(row["gpu_event_sample_count"]) != expected_samples:
+                        raise RuntimeError(
+                            f"{run_id} GPU event sample count mismatch in slot {row['slot']}: "
+                            f"{row['gpu_event_sample_count']} != {expected_samples}")
+                    if expected_samples and float(row["gpu_event_elapsed_us"]) <= 0:
+                        raise RuntimeError(
+                            f"{run_id} has nonpositive GPU event duration in slot {row['slot']}")
             run_result = {
                 "run_id": run_id, "condition": mode, "working_set_mib": mib, "status": "complete",
                 "start_epoch": start_epoch, "scheduled_seconds": seconds,
                 "active_labels": labels.count("active"),
                 "idle_labels": labels.count("idle"),
                 "dispatches_per_active_slot": args.dispatches_per_active_slot or None,
+                "gpu_event_sample_stride": args.gpu_event_sample_stride or None,
                 "active_kernel_dispatches": active_dispatches,
                 "monitor_rows": max(0, sum(1 for _ in (run_dir / "samples.csv").open(encoding="utf-8")) - 1)
                 if (run_dir / "samples.csv").is_file() else 0,
