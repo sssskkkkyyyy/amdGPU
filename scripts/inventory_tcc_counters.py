@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -36,6 +37,20 @@ def run_command(command: list[str]) -> dict:
                 "stderr": str(exc)}
 
 
+def combined_output(result: dict) -> str:
+    """Some ROCm builds write diagnostics and command output to stderr."""
+    return "\n".join(part for part in
+                     (result.get("stdout", ""), result.get("stderr", ""))
+                     if part)
+
+
+def archive_results(output: Path) -> Path:
+    archive_path = output.with_suffix(".tar.gz")
+    with tarfile.open(archive_path, "w:gz") as archive:
+        archive.add(output, arcname=output.name)
+    return archive_path
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", type=int, default=0)
@@ -50,9 +65,20 @@ def main() -> int:
 
     avail = shutil.which("rocprofv3-avail") or "/opt/rocm/bin/rocprofv3-avail"
     profiler = shutil.which("rocprofv3") or "/opt/rocm/bin/rocprofv3"
+    binaries = {
+        "rocprofv3_avail": {"path": avail, "exists": os.path.isfile(avail),
+                             "executable": os.access(avail, os.X_OK)},
+        "rocprofv3": {"path": profiler, "exists": os.path.isfile(profiler),
+                      "executable": os.access(profiler, os.X_OK)},
+    }
+    (output / "tool_paths.json").write_text(
+        json.dumps(binaries, indent=2) + "\n", encoding="utf-8")
+
+    # `list --pmc` is the command used by the repository's existing ROCm 6.3
+    # smoke script. Keep `info --pmc` and the older rocprofv3 fallback too.
     inventory_attempts = [
-        [avail, "info", "--pmc", "-d", str(args.device)],
         [avail, "list", "--pmc", "-d", str(args.device)],
+        [avail, "info", "--pmc", "-d", str(args.device)],
         [profiler, "--list-avail"],
     ]
     attempts = []
@@ -60,7 +86,10 @@ def main() -> int:
     for command in inventory_attempts:
         result = run_command(command)
         attempts.append(result)
-        if result["exit_code"] == 0 and COUNTER_PATTERN.search(result["stdout"]):
+        # Accept a nonzero exit only when it still emitted a recognizable
+        # counter catalog. This handles builds that print useful output plus
+        # a warning on stderr; both streams are preserved for review.
+        if COUNTER_PATTERN.search(combined_output(result)):
             inventory = result
             break
 
@@ -68,12 +97,18 @@ def main() -> int:
         json.dumps(attempts, indent=2) + "\n", encoding="utf-8")
     if inventory is None:
         (output / "status.json").write_text(
-            json.dumps({"status": "no_counter_inventory"}, indent=2) + "\n",
+            json.dumps({"status": "no_counter_inventory",
+                        "device": args.device,
+                        "tool_paths": binaries,
+                        "attempt_count": len(attempts)}, indent=2) + "\n",
             encoding="utf-8")
-        print(f"No TCC inventory found. Send {output / 'inventory_attempts.json'}")
+        archive_path = archive_results(output)
+        print(f"No TCC inventory found. Diagnostics: {output / 'inventory_attempts.json'}")
+        print(f"Tool paths: {output / 'tool_paths.json'}")
+        print(f"Archive: {archive_path}")
         return 1
 
-    raw = inventory["stdout"]
+    raw = combined_output(inventory)
     (output / "available_raw.txt").write_text(raw, encoding="utf-8")
     names = sorted(set(COUNTER_PATTERN.findall(raw)))
     with (output / "tcc_catalog.csv").open("w", newline="", encoding="utf-8") as stream:
@@ -105,9 +140,7 @@ def main() -> int:
                     "counter_count": len(names),
                     "inventory_command": inventory["command"]}, indent=2) + "\n",
         encoding="utf-8")
-    archive_path = output.with_suffix(".tar.gz")
-    with tarfile.open(archive_path, "w:gz") as archive:
-        archive.add(output, arcname=output.name)
+    archive_path = archive_results(output)
     print(f"TCC counters advertised: {len(names)}")
     print(f"Catalog: {output / 'tcc_catalog.csv'}")
     print(f"Archive: {archive_path}")
