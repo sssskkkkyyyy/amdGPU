@@ -147,14 +147,16 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "ERROR: cannot open victim log\n");
     return 4;
   }
-  log << "slot,label,mode,begin_epoch_ns,end_epoch_ns,kernel_dispatches\n";
+  log << "slot,label,mode,begin_epoch_ns,end_epoch_ns,kernel_dispatches,host_work_elapsed_us\n";
   for (size_t slot_index = 0; slot_index < slots.size(); ++slot_index) {
     const Slot& slot = slots[slot_index];
     const double slot_end = slot_start + slot.seconds;
     wait_until(slot_start);
     const int64_t begin_ns = epoch_ns();
     uint64_t dispatches = 0;
+    double host_work_elapsed_us = 0.0;
     if (mode != "sham" && slot.label == "active") {
+      const auto work_begin = std::chrono::steady_clock::now();
       do {
         hipLaunchKernelGGL(read_working_set, dim3(blocks), dim3(kThreads), 0, 0,
                            device_input, device_partial, elements, kPasses,
@@ -177,13 +179,15 @@ int main(int argc, char** argv) {
                      static_cast<unsigned long long>(dispatch_limit));
         return 6;
       }
+      host_work_elapsed_us = std::chrono::duration<double, std::micro>(
+          std::chrono::steady_clock::now() - work_begin).count();
       wait_until(slot_end);
     } else {
       wait_until(slot_end);
     }
     const int64_t end_ns = epoch_ns();
     log << slot_index << ',' << slot.label << ',' << mode << ',' << begin_ns << ','
-        << end_ns << ',' << dispatches << '\n';
+        << end_ns << ',' << dispatches << ',' << host_work_elapsed_us << '\n';
     log.flush();
     slot_start = slot_end;
   }

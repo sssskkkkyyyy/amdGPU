@@ -210,8 +210,8 @@ def main() -> int:
     if args.plan_only:
         print(json.dumps(plan, indent=2))
         print("commands:")
-        print("  python3 scripts/run_tcc_counter_visibility.py --device 0 --runs 16 --working-sets 64 --slots 32 --slot-ms 1000 --period-ms 20 --dispatches-per-active-slot 3500 --counters TCC_HIT,TCC_MISS,TCC_READ --seed 20261215 --out results/tcc_cache_visibility_03")
-        print("  python3 scripts/analyze_tcc_counter_visibility.py results/tcc_cache_visibility_03")
+        print("  python3 scripts/run_tcc_counter_visibility.py --device 0 --runs 16 --working-sets 64 --slots 32 --slot-ms 1000 --period-ms 20 --dispatches-per-active-slot 3500 --counters TCC_READ,TCC_REQ,TCC_BUSY --seed 20261217 --out results/tcc_busy_runtime_05")
+        print("  python3 scripts/analyze_tcc_counter_visibility.py results/tcc_busy_runtime_05")
         return 0
     if os.name != "posix":
         print("campaign execution requires Linux; use --plan-only on this host", file=sys.stderr)
