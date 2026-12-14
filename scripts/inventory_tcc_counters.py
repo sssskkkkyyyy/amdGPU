@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Record the TCC counters advertised by the installed ROCm profiler."""
+"""Record TCC counter names and metadata from the installed ROCm SDK."""
 
 from __future__ import annotations
 
@@ -150,7 +150,9 @@ def main() -> int:
     names = sorted(set(COUNTER_PATTERN.findall(raw)))
     with (output / "tcc_catalog.csv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream)
-        writer.writerow(("counter_name", "counter_id", "instance_count"))
+        metadata_fields = ("counter_id", "instance_count", "block", "description",
+                           "expression", "is_derived", "is_constant", "dimensions")
+        writer.writerow(("counter_name", *metadata_fields))
         api_rows = {}
         if sdk_catalog_path.is_file():
             with sdk_catalog_path.open(newline="", encoding="utf-8") as api_stream:
@@ -158,8 +160,7 @@ def main() -> int:
                             for row in csv.DictReader(api_stream)}
         for name in names:
             row = api_rows.get(name, {})
-            writer.writerow((name, row.get("counter_id", ""),
-                             row.get("instance_count", "")))
+            writer.writerow((name, *(row.get(field, "") for field in metadata_fields)))
 
     checks = []
     help_result = run_command([avail, "--help"])

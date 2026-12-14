@@ -20,8 +20,14 @@ std::string g_error;
 
 struct CounterRow {
   std::string name;
+  std::string description;
+  std::string block;
+  std::string expression;
+  std::string dimensions;
   uint64_t id = 0;
   size_t instances = 0;
+  bool is_constant = false;
+  bool is_derived = false;
 };
 
 std::string csv_escape(const std::string& value) {
@@ -76,9 +82,29 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
         continue;
       CounterRow row;
       row.name = info.name;
+      row.description = info.description ? info.description : "";
+      row.block = info.block ? info.block : "";
+      row.expression = info.expression ? info.expression : "";
       row.id = counters[i].handle;
+      row.is_constant = info.is_constant;
+      row.is_derived = info.is_derived;
       (void) rocprofiler_query_counter_instance_count(agent, counters[i],
                                                        &row.instances);
+      auto dimension_callback = [](
+          rocprofiler_counter_id_t,
+          const rocprofiler_record_dimension_info_t* dimensions,
+          size_t dimension_count, void* dimension_data) {
+        auto* output = static_cast<std::string*>(dimension_data);
+        for (size_t j = 0; j < dimension_count; ++j) {
+          if (!output->empty()) *output += ';';
+          *output += dimensions[j].name ? dimensions[j].name : "unknown";
+          *output += '=';
+          *output += std::to_string(dimensions[j].instance_size);
+        }
+        return ROCPROFILER_STATUS_SUCCESS;
+      };
+      (void) rocprofiler_iterate_counter_dimensions(
+          counters[i], dimension_callback, &row.dimensions);
       output->push_back(std::move(row));
     }
     return ROCPROFILER_STATUS_SUCCESS;
@@ -96,10 +122,15 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
     g_error = "cannot open output CSV: " + g_output_path;
     return 1;
   }
-  output << "device_ordinal,agent_id,counter_id,counter_name,instance_count\n";
+  output << "device_ordinal,agent_id,counter_id,counter_name,instance_count,"
+            "block,description,expression,is_derived,is_constant,dimensions\n";
   for (const auto& row : rows) {
     output << g_device << ',' << agent_id.handle << ',' << row.id << ','
-           << csv_escape(row.name) << ',' << row.instances << '\n';
+           << csv_escape(row.name) << ',' << row.instances << ','
+           << csv_escape(row.block) << ',' << csv_escape(row.description) << ','
+           << csv_escape(row.expression) << ',' << (row.is_derived ? 1 : 0)
+           << ',' << (row.is_constant ? 1 : 0) << ','
+           << csv_escape(row.dimensions) << '\n';
   }
   g_inventory_written = !rows.empty();
   if (!g_inventory_written) g_error = "SDK returned zero counters for agent";
