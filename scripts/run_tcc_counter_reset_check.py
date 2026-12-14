@@ -81,7 +81,9 @@ def summarize_samples(path: Path, run_id: str) -> tuple[list[dict], dict]:
                 "epoch_ns": int(row["epoch_ns"]), "records": 0, "value": 0,
             })
             current["records"] += 1
-            current["value"] += int(row["value"])
+            # rocprofiler may format large counter values with scientific
+            # notation (for example, 2.103e+06), so parse as float.
+            current["value"] += float(row["value"])
     samples = [by_sample[index] for index in sorted(by_sample)]
     if len(samples) < 3:
         raise RuntimeError(f"{run_id}: expected at least 3 TCC_BUSY samples, got {len(samples)}")
