@@ -72,6 +72,8 @@ def main() -> int:
                         help="fixed HIP dispatches in each labeled slot")
     parser.add_argument("--gpu-event-sample-stride", type=int, default=100,
                         help="record GPU event time every N dispatches; 0 disables")
+    parser.add_argument("--counters", default="TCC_BUSY",
+                        help="comma-separated device counters; compare TCC_BUSY,TCC_HIT,TCC_MISS")
     parser.add_argument("--seed", type=int, default=20261215)
     parser.add_argument("--out", default="results/tcc_blind_pattern_01")
     parser.add_argument("--build-only", action="store_true")
@@ -88,6 +90,10 @@ def main() -> int:
         parser.error("--dispatches-per-slot must be positive")
     if args.gpu_event_sample_stride < 0:
         parser.error("--gpu-event-sample-stride must be nonnegative")
+    counter_names = list(dict.fromkeys(
+        name.strip() for name in args.counters.split(",") if name.strip()))
+    if not counter_names:
+        parser.error("--counters must contain at least one counter name")
 
     root = Path(__file__).resolve().parents[1]
     out_dir = Path(args.out).resolve()
@@ -102,7 +108,7 @@ def main() -> int:
     plan = {
         "experiment": out_dir.name,
         "device": args.device,
-        "sensor": "device-wide TCC_BUSY, summed over reported records",
+        "sensor": "device-wide requested TCC counters, each summed over reported records",
         "observer": "separate process using ROCprofiler device counting; launches no GPU kernels and receives no schedule labels",
         "victim": "separate HIP process; bit0 selects read_t and bit1 selects read_s within each fixed-duration slot",
         "read_t": "four immediate rereads per address before advancing through the 64 MiB working set",
@@ -119,10 +125,10 @@ def main() -> int:
         "fixed_dispatches_per_labeled_slot": args.dispatches_per_slot,
         "gpu_event_sample_stride": args.gpu_event_sample_stride,
         "counter_period_us": args.period_us,
-        "counter": "TCC_BUSY",
+        "counters": counter_names,
         "run_order": [condition["run_id"] for condition in order],
         "scheduled_measurement_seconds": run_seconds * len(conditions),
-        "classifier": "median TCC_BUSY positive-delta rate per slot; direction and midpoint threshold fit only on target_train run-level class medians, then frozen for target_test",
+        "classifier": "TCC_BUSY uses a frozen target_train threshold; multicounter analysis fits and evaluates each requested counter separately, without test-label threshold fitting",
         "git_commit": git_commit(root),
         "limitations": [
             "Same-account process-boundary feasibility only; this does not test cross-UID access.",
@@ -135,7 +141,7 @@ def main() -> int:
     if args.plan_only:
         print(json.dumps(plan, indent=2))
         print("Suggested command:")
-        print("  python3 scripts/run_tcc_blind_pattern.py --device 0 --runs-per-group 8 --slots 32 --slot-ms 1000 --period-us 1000 --dispatches-per-slot 3000 --gpu-event-sample-stride 100 --seed 20261215 --out results/tcc_blind_pattern_01")
+        print("  python3 scripts/run_tcc_blind_pattern.py --device 0 --runs-per-group 8 --slots 32 --slot-ms 1000 --period-us 1000 --dispatches-per-slot 3000 --gpu-event-sample-stride 100 --counters TCC_BUSY,TCC_HIT,TCC_MISS --seed 20261215 --out results/tcc_blind_pattern_01")
         print("  python3 scripts/analyze_tcc_blind_pattern.py results/tcc_blind_pattern_01")
         print("  python3 scripts/analyze_tcc_pattern_runtime.py results/tcc_blind_pattern_01")
         return 0
@@ -197,7 +203,7 @@ def main() -> int:
             str(monitor_bin), "--device", str(args.device),
             "--seconds", f"{monitor_seconds:.6f}",
             "--period-us", str(args.period_us),
-            "--counters", "TCC_BUSY",
+            "--counters", ",".join(counter_names),
             "--out", str(run_dir / "samples.csv"),
             "--ready-file", str(monitor_ready),
             "--start-file", str(start_path),
@@ -222,7 +228,7 @@ def main() -> int:
             with (run_dir / "monitor.log").open("w", encoding="utf-8") as monitor_log, \
                  (run_dir / "victim.log").open("w", encoding="utf-8") as victim_log:
                 monitor_env = os.environ.copy()
-                monitor_env["TCC_COUNTERS"] = "TCC_BUSY"
+                monitor_env["TCC_COUNTERS"] = ",".join(counter_names)
                 monitor = subprocess.Popen(
                     monitor_cmd, cwd=run_dir, stdout=monitor_log,
                     stderr=subprocess.STDOUT, env=monitor_env)
@@ -314,6 +320,16 @@ def main() -> int:
     if runtime_result.returncode != 0:
         print(f"WARNING: runtime normalization analysis failed with exit="
               f"{runtime_result.returncode}; see {runtime_log}",
+              file=sys.stderr, flush=True)
+    multicounter_log = out_dir / "multicounter_analysis_runner.log"
+    with multicounter_log.open("w", encoding="utf-8") as log:
+        multicounter_result = subprocess.run(
+            [sys.executable, str(root / "scripts" / "analyze_tcc_multicounter.py"),
+             str(out_dir)],
+            cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
+    if multicounter_result.returncode != 0:
+        print(f"WARNING: multicounter analysis failed with exit="
+              f"{multicounter_result.returncode}; see {multicounter_log}",
               file=sys.stderr, flush=True)
     archive_path = archive(out_dir)
     print(f"Complete: {out_dir}\nArchive: {archive_path}", flush=True)
