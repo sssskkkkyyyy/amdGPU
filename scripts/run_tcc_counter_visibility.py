@@ -151,6 +151,8 @@ def main() -> int:
                         help="comma-separated working-set sizes in MiB (allowed: 1,16,64)")
     parser.add_argument("--counters", default="TCC_READ,TCC_REQ,TCC_BUSY",
                         help="comma-separated TCC counters for the device sampler")
+    parser.add_argument("--fast-sample", action="store_true",
+                        help="skip per-record dimension queries and reduce CSV flush overhead")
     parser.add_argument("--seed", type=int, default=20261211)
     parser.add_argument("--out", default="results/tcc_counter_visibility_01")
     parser.add_argument("--train-summary", default=None,
@@ -160,8 +162,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.device < 0 or args.runs < 2 or args.slots < 8 or args.slots % 2:
         parser.error("--device must be nonnegative, --runs >= 2, and --slots even and >= 8")
-    if args.slot_ms < 250 or args.period_ms < 20:
-        parser.error("--slot-ms must be >= 250 and --period-ms >= 20")
+    if args.slot_ms < 10 or args.period_ms < 1:
+        parser.error("--slot-ms must be >= 10 and --period-ms >= 1")
     if args.dispatches_per_active_slot < 0 or args.gpu_event_sample_stride < 0:
         parser.error("dispatch count and GPU event sample stride must be nonnegative")
     counters = sorted(set(name.strip() for name in args.counters.split(",") if name.strip()))
@@ -201,6 +203,7 @@ def main() -> int:
         "dispatches_per_active_slot": args.dispatches_per_active_slot or None,
         "gpu_event_sample_stride": args.gpu_event_sample_stride or None,
         "counter_period_ms": args.period_ms,
+        "fast_sample_mode": args.fast_sample,
         "counters": counters,
         "measurement_seconds_per_run": seconds,
         "minimum_scheduled_measurement_seconds": seconds * total_runs,
@@ -276,6 +279,8 @@ def main() -> int:
             "--ready-file", str(monitor_ready),
             "--start-file", str(start_path),
         ]
+        if args.fast_sample:
+            monitor_cmd.append("--fast-sample")
         victim_cmd = [
             str(victim_bin), str(args.device), mode, str(schedule_path),
             str(start_path), str(victim_ready), str(run_dir / "victim.csv"),

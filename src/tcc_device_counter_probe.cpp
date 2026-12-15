@@ -374,6 +374,7 @@ int main(int argc, char** argv) {
   int device = 0;
   double seconds = 16.0;
   int period_ms = 100;
+  bool fast_sample = false;
   std::string counters_csv = "TCC_READ,TCC_REQ,TCC_BUSY";
   std::string output_path;
   std::string ready_path;
@@ -387,6 +388,7 @@ int main(int argc, char** argv) {
     if (arg == "--device" && i + 1 < argc) device = std::atoi(argv[++i]);
     else if (arg == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
     else if (arg == "--period-ms" && i + 1 < argc) period_ms = std::atoi(argv[++i]);
+    else if (arg == "--fast-sample") fast_sample = true;
     else if (arg == "--counters" && i + 1 < argc) counters_csv = argv[++i];
     else if (arg == "--out" && i + 1 < argc) output_path = argv[++i];
     else if (arg == "--ready-file" && i + 1 < argc) ready_path = argv[++i];
@@ -400,13 +402,13 @@ int main(int argc, char** argv) {
       std::fprintf(stderr,
                    "usage: %s --device N --seconds S --period-ms MS --out CSV "
                    "--ready-file PATH --start-file PATH "
-                   "[--counters TCC_A,TCC_B] "
+                   "[--counters TCC_A,TCC_B] [--fast-sample] "
                    "[--local-mode read_t|sham --schedule CSV --work-log CSV "
                    "--working-set-bytes N]\n", argv[0]);
       return 2;
     }
   }
-  if (device < 0 || seconds <= 0.0 || period_ms < 10 || output_path.empty() ||
+  if (device < 0 || seconds <= 0.0 || period_ms < 1 || output_path.empty() ||
       ready_path.empty() || start_path.empty()) {
     std::fprintf(stderr, "ERROR: invalid or missing argument\n");
     return 2;
@@ -439,7 +441,8 @@ int main(int argc, char** argv) {
     return 5;
   }
   write_capabilities(meta);
-  meta << "device=" << device << "\nperiod_ms=" << period_ms << "\n";
+  meta << "device=" << device << "\nperiod_ms=" << period_ms
+       << "\nfast_sample=" << (fast_sample ? 1 : 0) << "\n";
   meta << "counters=";
   bool first_counter = true;
   for (const auto& name : g_requested_counters) {
@@ -500,7 +503,9 @@ int main(int argc, char** argv) {
     return 5;
   }
   output << "sample,epoch_ns,counter,record_index,dimensions,value,"
-            "record_id,dimension_query_status,dimension_zero_probe\n";
+            "record_id,dimension_query_status,dimension_zero_probe,"
+            "sample_begin_steady_ns,sample_end_steady_ns,sample_call_ns,"
+            "sample_start_interval_ns\n";
   std::ofstream ready(ready_path);
   ready << "ready\n";
   ready.close();
@@ -526,12 +531,29 @@ int main(int argc, char** argv) {
   std::vector<rocprofiler_record_counter_t> records(
       std::max<size_t>(256, g_counter_names.size() * 64));
   uint64_t sample = 0;
+  std::chrono::steady_clock::time_point previous_sample_begin{};
   while (std::chrono::system_clock::now() < end) {
+    const auto sample_begin_steady = std::chrono::steady_clock::now();
+    const auto sample_begin_steady_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            sample_begin_steady.time_since_epoch()).count();
+    const auto sample_start_interval_ns = sample == 0
+        ? 0
+        : std::chrono::duration_cast<std::chrono::nanoseconds>(
+              sample_begin_steady - previous_sample_begin).count();
+    previous_sample_begin = sample_begin_steady;
     size_t record_count = records.size();
     rocprofiler_user_data_t user_data{};
     const auto status = rocprofiler_sample_device_counting_service(
         g_context, user_data, static_cast<rocprofiler_counter_flag_t>(0),
         records.data(), &record_count);
+    const auto sample_end_steady = std::chrono::steady_clock::now();
+    const auto sample_end_steady_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            sample_end_steady.time_since_epoch()).count();
+    const auto sample_call_ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            sample_end_steady - sample_begin_steady).count();
     const auto now = std::chrono::system_clock::now();
     const auto epoch_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                               now.time_since_epoch()).count();
@@ -548,23 +570,28 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < record_count; ++i) {
       rocprofiler_counter_id_t counter_id{};
       std::string name = "unknown";
-      const auto counter_id_status =
-          rocprofiler_query_record_counter_id(records[i].id, &counter_id);
+      const bool infer_single_counter = fast_sample && g_counter_names.size() == 1;
+      const auto counter_id_status = infer_single_counter
+          ? ROCPROFILER_STATUS_SUCCESS
+          : rocprofiler_query_record_counter_id(records[i].id, &counter_id);
+      if (infer_single_counter) name = g_counter_names.begin()->second;
       if (counter_id_status == ROCPROFILER_STATUS_SUCCESS) {
-        auto found = g_counter_names.find(counter_id.handle);
-        if (found != g_counter_names.end()) name = found->second;
-        else {
-          rocprofiler_counter_info_v0_t info{};
-          if (rocprofiler_query_counter_info(
-                  counter_id, ROCPROFILER_COUNTER_INFO_VERSION_0, &info) ==
-                  ROCPROFILER_STATUS_SUCCESS && info.name)
-            name = info.name;
+        if (!infer_single_counter) {
+          auto found = g_counter_names.find(counter_id.handle);
+          if (found != g_counter_names.end()) name = found->second;
+          else {
+            rocprofiler_counter_info_v0_t info{};
+            if (rocprofiler_query_counter_info(
+                    counter_id, ROCPROFILER_COUNTER_INFO_VERSION_0, &info) ==
+                    ROCPROFILER_STATUS_SUCCESS && info.name)
+              name = info.name;
+          }
         }
       }
       std::string dimensions = "none";
       std::string dimension_query_statuses = "none";
       std::string dimension_zero_probes = "none";
-      if (counter_id_status == ROCPROFILER_STATUS_SUCCESS) {
+      if (counter_id_status == ROCPROFILER_STATUS_SUCCESS && !fast_sample) {
         auto found = g_counter_dimensions.find(counter_id.handle);
         if (found != g_counter_dimensions.end() && !found->second.empty()) {
           dimensions.clear();
@@ -606,9 +633,11 @@ int main(int argc, char** argv) {
       output << sample << ',' << epoch_ns << ',' << name << ',' << i << ','
              << dimensions << ',' << records[i].counter_value << ','
              << static_cast<unsigned long long>(records[i].id) << ','
-             << dimension_query_statuses << ',' << dimension_zero_probes << '\n';
+             << dimension_query_statuses << ',' << dimension_zero_probes << ','
+             << sample_begin_steady_ns << ',' << sample_end_steady_ns
+             << ',' << sample_call_ns << ',' << sample_start_interval_ns << '\n';
     }
-    output.flush();
+    if (!fast_sample || sample % 20 == 19) output.flush();
     ++sample;
     std::this_thread::sleep_for(std::chrono::milliseconds(period_ms));
   }
