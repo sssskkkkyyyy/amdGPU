@@ -131,18 +131,25 @@ def main() -> int:
         test_windows = [row for row in windows
                         if row["run_id"] == held_out["run_id"]]
         observed = [row for row in test_windows if row["feature"] is not None]
-        errors = sum((float(row["feature"]) > threshold) !=
-                     (row["label"] == "active") for row in observed)
+        observed_errors = sum((float(row["feature"]) > threshold) !=
+                              (row["label"] == "active") for row in observed)
+        missing_symbols = len(test_windows) - len(observed)
+        # A receiver that gets no usable sample for a symbol has an erasure;
+        # count it as an error for effective channel BER.
+        errors = observed_errors + missing_symbols
         run_results.append({
             "run_id": held_out["run_id"],
             "condition": held_out["condition"],
             "slot_ms": plan["slot_ms"],
             "threshold": threshold,
-            "test_symbols": len(observed),
-            "missing_symbols": len(test_windows) - len(observed),
+            "test_symbols": len(test_windows),
+            "observed_symbols": len(observed),
+            "missing_symbols": missing_symbols,
             "errors": errors,
-            "BER": errors / len(observed) if observed else None,
-            "accuracy": 1 - errors / len(observed) if observed else None,
+            "observed_errors": observed_errors,
+            "conditional_BER": observed_errors / len(observed) if observed else None,
+            "BER": errors / len(test_windows) if test_windows else None,
+            "accuracy": 1 - errors / len(test_windows) if test_windows else None,
             "records_per_sample": ";".join(map(str, held_out["records_per_sample"])),
         })
 
@@ -174,7 +181,9 @@ def main() -> int:
         run_results.append({
             "run_id": row["run_id"], "condition": "sham",
             "slot_ms": plan["slot_ms"], "threshold": final_threshold,
-            "test_symbols": len(test_windows),
+            "test_symbols": len([item for item in windows
+                                 if item["run_id"] == row["run_id"]]),
+            "observed_symbols": len(test_windows),
             "missing_symbols": len([item for item in windows
                                     if item["run_id"] == row["run_id"]]) - len(test_windows),
             "errors": false_active, "BER": None, "accuracy": None,

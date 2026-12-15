@@ -162,8 +162,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.device < 0 or args.runs < 2 or args.slots < 8 or args.slots % 2:
         parser.error("--device must be nonnegative, --runs >= 2, and --slots even and >= 8")
-    if args.slot_ms < 5 or args.period_ms < 1:
-        parser.error("--slot-ms must be >= 5 and --period-ms >= 1")
+    if args.slot_ms < 2 or args.period_ms < 1:
+        parser.error("--slot-ms must be >= 2 and --period-ms >= 1")
     if args.dispatches_per_active_slot < 0 or args.gpu_event_sample_stride < 0:
         parser.error("dispatch count and GPU event sample stride must be nonnegative")
     counters = sorted(set(name.strip() for name in args.counters.split(",") if name.strip()))
