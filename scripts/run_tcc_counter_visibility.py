@@ -162,8 +162,8 @@ def main() -> int:
     args = parser.parse_args()
     if args.device < 0 or args.runs < 2 or args.slots < 8 or args.slots % 2:
         parser.error("--device must be nonnegative, --runs >= 2, and --slots even and >= 8")
-    if args.slot_ms < 10 or args.period_ms < 1:
-        parser.error("--slot-ms must be >= 10 and --period-ms >= 1")
+    if args.slot_ms < 5 or args.period_ms < 1:
+        parser.error("--slot-ms must be >= 5 and --period-ms >= 1")
     if args.dispatches_per_active_slot < 0 or args.gpu_event_sample_stride < 0:
         parser.error("dispatch count and GPU event sample stride must be nonnegative")
     counters = sorted(set(name.strip() for name in args.counters.split(",") if name.strip()))
@@ -387,6 +387,16 @@ def main() -> int:
     if result.returncode != 0:
         print(f"WARNING: analysis failed with exit={result.returncode}; see {analysis_log}",
               file=sys.stderr, flush=True)
+    temporal_log = out_dir / "temporal_analysis_runner.log"
+    temporal_cmd = [sys.executable,
+                    str(root / "scripts" / "analyze_tcc_temporal_resolution.py"),
+                    str(out_dir)]
+    with temporal_log.open("w", encoding="utf-8") as log:
+        result = subprocess.run(temporal_cmd, cwd=root, stdout=log,
+                                stderr=subprocess.STDOUT, text=True)
+    if result.returncode != 0:
+        print(f"WARNING: temporal analysis failed with exit={result.returncode}; "
+              f"see {temporal_log}", file=sys.stderr, flush=True)
     archive_path = archive(out_dir)
     print(f"Complete: {out_dir}\nArchive: {archive_path}", flush=True)
     return 0
