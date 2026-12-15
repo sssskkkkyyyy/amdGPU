@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import random
 import statistics
 from pathlib import Path
 
@@ -20,6 +21,17 @@ def auc_high(positive: list[float], negative: list[float]) -> float | None:
     wins = sum(1.0 if p > n else 0.5 if p == n else 0.0
                for p in positive for n in negative)
     return wins / (len(positive) * len(negative))
+
+
+def bootstrap_median_ci(values: list[float], seed: int,
+                        iterations: int = 20000) -> tuple[float | None, float | None]:
+    if not values:
+        return None, None
+    rng = random.Random(seed)
+    estimates = sorted(statistics.median(rng.choices(values, k=len(values)))
+                       for _ in range(iterations))
+    return (estimates[int(0.025 * iterations)],
+            estimates[min(iterations - 1, int(0.975 * iterations))])
 
 
 def read_csv(path: Path) -> list[dict[str, str]]:
@@ -131,7 +143,9 @@ def main() -> int:
 
     output_fields = (
         "run_id", "group", "condition", "working_set_mib", "slot", "label",
-        "feature_tcc_busy_delta_per_s", "host_work_elapsed_us",
+        "feature_tcc_busy_delta_per_s", "counter_intervals",
+        "observed_span_seconds", "coverage_ok", "prediction", "correct",
+        "host_work_elapsed_us",
         "gpu_event_sample_count", "gpu_event_mean_us", "estimated_gpu_active_us",
         "estimated_host_overlap_us", "estimated_gpu_overlap_us",
         "tcc_per_host_active_s", "tcc_per_gpu_active_s",
@@ -207,9 +221,24 @@ def main() -> int:
                 if row["normalized_auc_bit1_higher"] is not None]
         bas = [float(row["normalized_frozen_threshold_ba"]) for row in subset
                if row["normalized_frozen_threshold_ba"] is not None]
+        timed_slots = [row for row in enriched
+                       if row["group"] == group and
+                       int(row["gpu_event_sample_count"]) > 0]
+        normalized_slots = [row for row in enriched
+                            if row["group"] == group and
+                            row["tcc_per_gpu_active_s"] != ""]
+        if not normalized_slots and timed_slots:
+            availability = ("; event timings exist, but workload did not overlap the "
+                            "central 70% counter window")
+        elif not timed_slots:
+            availability = "; no GPU event timings (expected for sham)"
+        else:
+            availability = (f"; normalized slots={len(normalized_slots)}/"
+                            f"{len(timed_slots)} event-timed slots")
         report.append(
             f"- {group}: n={len(subset)} runs; median normalized within-run AUC={med(aucs)}; "
-            f"median frozen-threshold BA={med(bas)}; normalized runs={len(aucs)}."
+            f"median frozen-threshold BA={med(bas)}; normalized runs={len(aucs)}"
+            f"{availability}."
         )
         for row in subset:
             report.append(
@@ -220,6 +249,35 @@ def main() -> int:
                 f"gpu_kernel_us(bit0/bit1)={row['median_gpu_event_us_bit0']}/"
                 f"{row['median_gpu_event_us_bit1']}"
             )
+    target_test_effects = []
+    for rows in by_run.values():
+        if not rows or rows[0]["group"] != "target_test":
+            continue
+        values0 = [float(row["tcc_per_gpu_active_s"]) for row in rows
+                   if row["label"] == "bit0" and row["tcc_per_gpu_active_s"] != ""]
+        values1 = [float(row["tcc_per_gpu_active_s"]) for row in rows
+                   if row["label"] == "bit1" and row["tcc_per_gpu_active_s"] != ""]
+        if values0 and values1:
+            median0, median1 = statistics.median(values0), statistics.median(values1)
+            target_test_effects.append({
+                "bit0": median0,
+                "bit1": median1,
+                "delta": median1 - median0,
+                "relative_pct": (median1 / median0 - 1.0) * 100.0,
+            })
+    if target_test_effects:
+        differences = [row["delta"] for row in target_test_effects]
+        low, high = bootstrap_median_ci(differences, 20261219)
+        report.extend([
+            "",
+            "## Held-out per-run normalized effect",
+            "",
+            f"bit1-minus-bit0 median counter rate per estimated GPU-active second: "
+            f"{med(differences):.3f} (run-bootstrap 95% CI [{low:.3f}, {high:.3f}]); "
+            f"positive in {sum(value > 0 for value in differences)}/{len(differences)} runs.",
+            f"Median relative difference across held-out runs: "
+            f"{med([row['relative_pct'] for row in target_test_effects]):.3f}%.",
+        ])
     (root / "runtime_normalized_analysis.txt").write_text("\n".join(report) + "\n",
                                                            encoding="utf-8")
     print(root / "runtime_normalized_analysis.txt")
