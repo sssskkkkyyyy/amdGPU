@@ -100,12 +100,13 @@ int main(int argc, char** argv) {
     return 2;
   }
   const int device = std::atoi(argv[1]);
-  const std::string mode = argv[2];  // read_t, read_s, or sham
+  const std::string mode = argv[2];  // read_t, read_s, pattern_mix, or sham
   const std::string schedule_path = argv[3];
   const std::string start_path = argv[4];
   const std::string ready_path = argv[5];
   const std::string log_path = argv[6];
-  if (device < 0 || (mode != "read_t" && mode != "read_s" && mode != "sham")) {
+  if (device < 0 || (mode != "read_t" && mode != "read_s" &&
+                     mode != "pattern_mix" && mode != "sham")) {
     std::fprintf(stderr, "ERROR: invalid device or mode\n");
     return 2;
   }
@@ -119,6 +120,11 @@ int main(int argc, char** argv) {
   const size_t kBytes = argc >= 8 ? std::stoull(argv[7]) : 64ull * 1024 * 1024;
   const uint64_t dispatch_limit = argc >= 9 ? std::stoull(argv[8]) : 0;
   const uint64_t gpu_event_sample_stride = argc >= 10 ? std::stoull(argv[9]) : 0;
+  if (mode == "pattern_mix" && dispatch_limit == 0) {
+    std::fprintf(stderr,
+                 "ERROR: pattern_mix requires a fixed nonzero dispatch count per slot\n");
+    return 2;
+  }
   if (kBytes < (1ull << 20) || kBytes > (64ull << 20) ||
       (kBytes & (kBytes - 1))) return 2;
   constexpr unsigned int kThreads = 256;
@@ -161,7 +167,8 @@ int main(int argc, char** argv) {
     return 4;
   }
   log << "slot,label,mode,begin_epoch_ns,end_epoch_ns,kernel_dispatches,"
-         "host_work_elapsed_us,gpu_event_sample_count,gpu_event_elapsed_us\n";
+         "host_work_elapsed_us,gpu_event_sample_count,gpu_event_elapsed_us,"
+         "access_pattern\n";
   for (size_t slot_index = 0; slot_index < slots.size(); ++slot_index) {
     const Slot& slot = slots[slot_index];
     const double slot_end = slot_start + slot.seconds;
@@ -171,7 +178,22 @@ int main(int argc, char** argv) {
     double host_work_elapsed_us = 0.0;
     uint64_t gpu_event_sample_count = 0;
     double gpu_event_elapsed_us = 0.0;
-    if (mode != "sham" && slot.label == "active") {
+    std::string access_pattern = mode;
+    if (mode == "pattern_mix") {
+      if (slot.label == "bit0") {
+        access_pattern = "read_t";
+      } else if (slot.label == "bit1") {
+        access_pattern = "read_s";
+      } else {
+        std::fprintf(stderr,
+                     "ERROR: pattern_mix schedule labels must be bit0 or bit1; got %s\n",
+                     slot.label.c_str());
+        return 4;
+      }
+    }
+    const bool run_work = mode == "pattern_mix" ||
+                          (mode != "sham" && slot.label == "active");
+    if (run_work) {
       const auto work_begin = std::chrono::steady_clock::now();
       do {
         const bool sample_gpu_event =
@@ -182,7 +204,7 @@ int main(int argc, char** argv) {
           return 5;
         hipLaunchKernelGGL(read_working_set, dim3(blocks), dim3(kThreads), 0, 0,
                            device_input, device_partial, elements, kPasses,
-                           mode == "read_s" ? 0 : 1);
+                           access_pattern == "read_s" ? 0 : 1);
         if (sample_gpu_event &&
             !hip_ok(hipEventRecord(gpu_event_stop, 0), "record GPU timing stop"))
           return 5;
@@ -222,7 +244,8 @@ int main(int argc, char** argv) {
     const int64_t end_ns = epoch_ns();
     log << slot_index << ',' << slot.label << ',' << mode << ',' << begin_ns << ','
         << end_ns << ',' << dispatches << ',' << host_work_elapsed_us << ','
-        << gpu_event_sample_count << ',' << gpu_event_elapsed_us << '\n';
+        << gpu_event_sample_count << ',' << gpu_event_elapsed_us << ','
+        << access_pattern << '\n';
     log.flush();
     slot_start = slot_end;
   }
