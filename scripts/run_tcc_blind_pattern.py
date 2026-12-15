@@ -70,6 +70,8 @@ def main() -> int:
                         help="device-counter polling sleep; default 1000 us")
     parser.add_argument("--dispatches-per-slot", type=int, default=3000,
                         help="fixed HIP dispatches in each labeled slot")
+    parser.add_argument("--gpu-event-sample-stride", type=int, default=100,
+                        help="record GPU event time every N dispatches; 0 disables")
     parser.add_argument("--seed", type=int, default=20261215)
     parser.add_argument("--out", default="results/tcc_blind_pattern_01")
     parser.add_argument("--build-only", action="store_true")
@@ -84,6 +86,8 @@ def main() -> int:
         parser.error("--slot-ms must be >= 100 and --period-us >= 100")
     if args.dispatches_per_slot <= 0:
         parser.error("--dispatches-per-slot must be positive")
+    if args.gpu_event_sample_stride < 0:
+        parser.error("--gpu-event-sample-stride must be nonnegative")
 
     root = Path(__file__).resolve().parents[1]
     out_dir = Path(args.out).resolve()
@@ -113,6 +117,7 @@ def main() -> int:
         "slots_per_run": args.slots,
         "slot_ms": args.slot_ms,
         "fixed_dispatches_per_labeled_slot": args.dispatches_per_slot,
+        "gpu_event_sample_stride": args.gpu_event_sample_stride,
         "counter_period_us": args.period_us,
         "counter": "TCC_BUSY",
         "run_order": [condition["run_id"] for condition in order],
@@ -130,8 +135,9 @@ def main() -> int:
     if args.plan_only:
         print(json.dumps(plan, indent=2))
         print("Suggested command:")
-        print("  python3 scripts/run_tcc_blind_pattern.py --device 0 --runs-per-group 8 --slots 32 --slot-ms 1000 --period-us 1000 --dispatches-per-slot 3000 --seed 20261215 --out results/tcc_blind_pattern_01")
+        print("  python3 scripts/run_tcc_blind_pattern.py --device 0 --runs-per-group 8 --slots 32 --slot-ms 1000 --period-us 1000 --dispatches-per-slot 3000 --gpu-event-sample-stride 100 --seed 20261215 --out results/tcc_blind_pattern_01")
         print("  python3 scripts/analyze_tcc_blind_pattern.py results/tcc_blind_pattern_01")
+        print("  python3 scripts/analyze_tcc_pattern_runtime.py results/tcc_blind_pattern_01")
         return 0
     if os.name != "posix":
         print("campaign execution requires Linux; use --plan-only on this host", file=sys.stderr)
@@ -203,7 +209,7 @@ def main() -> int:
             str(victim_ready), str(run_dir / "victim.csv"),
             str(condition["working_set_mib"] * 1024 * 1024),
             str(args.dispatches_per_slot if condition["mode"] == "pattern_mix" else 0),
-            "0",
+            str(args.gpu_event_sample_stride),
         ]
         write_json(run_dir / "commands.json", {
             "monitor": monitor_cmd,
@@ -298,6 +304,16 @@ def main() -> int:
             cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
     if result.returncode != 0:
         print(f"WARNING: analysis failed with exit={result.returncode}; see {analyze_log}",
+              file=sys.stderr, flush=True)
+    runtime_log = out_dir / "runtime_analysis_runner.log"
+    with runtime_log.open("w", encoding="utf-8") as log:
+        runtime_result = subprocess.run(
+            [sys.executable, str(root / "scripts" / "analyze_tcc_pattern_runtime.py"),
+             str(out_dir)],
+            cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
+    if runtime_result.returncode != 0:
+        print(f"WARNING: runtime normalization analysis failed with exit="
+              f"{runtime_result.returncode}; see {runtime_log}",
               file=sys.stderr, flush=True)
     archive_path = archive(out_dir)
     print(f"Complete: {out_dir}\nArchive: {archive_path}", flush=True)
