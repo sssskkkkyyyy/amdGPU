@@ -142,7 +142,9 @@ def main() -> int:
     parser.add_argument("--slots", type=int, default=32,
                         help="balanced active/idle slots per run; default 32")
     parser.add_argument("--slot-ms", type=int, default=500)
-    parser.add_argument("--period-ms", type=int, default=100)
+    parser.add_argument("--period-ms", type=int, default=None)
+    parser.add_argument("--period-us", type=int, default=None,
+                        help="counter polling sleep in microseconds; overrides --period-ms")
     parser.add_argument("--dispatches-per-active-slot", type=int, default=0,
                         help="fixed active-slot kernel count; 0 runs for the full slot")
     parser.add_argument("--gpu-event-sample-stride", type=int, default=0,
@@ -152,7 +154,7 @@ def main() -> int:
     parser.add_argument("--counters", default="TCC_READ,TCC_REQ,TCC_BUSY",
                         help="comma-separated TCC counters for the device sampler")
     parser.add_argument("--fast-sample", action="store_true",
-                        help="skip per-record dimension queries and reduce CSV flush overhead")
+                        help="aggregate a single counter's records and skip dimension queries")
     parser.add_argument("--seed", type=int, default=20261211)
     parser.add_argument("--out", default="results/tcc_counter_visibility_01")
     parser.add_argument("--train-summary", default=None,
@@ -162,8 +164,17 @@ def main() -> int:
     args = parser.parse_args()
     if args.device < 0 or args.runs < 2 or args.slots < 8 or args.slots % 2:
         parser.error("--device must be nonnegative, --runs >= 2, and --slots even and >= 8")
-    if args.slot_ms < 2 or args.period_ms < 1:
-        parser.error("--slot-ms must be >= 2 and --period-ms >= 1")
+    if args.slot_ms < 2:
+        parser.error("--slot-ms must be >= 2")
+    if args.period_us is not None and args.period_us < 0:
+        parser.error("--period-us must be nonnegative")
+    if args.period_us is not None and args.period_ms is not None:
+        parser.error("choose either --period-ms or --period-us")
+    if args.period_us is None and args.period_ms is not None and args.period_ms < 1:
+        parser.error("--period-ms must be >= 1")
+    period_us = (args.period_us if args.period_us is not None else
+                 (args.period_ms if args.period_ms is not None else 100) * 1000)
+    period_args = ("--period-us", str(period_us))
     if args.dispatches_per_active_slot < 0 or args.gpu_event_sample_stride < 0:
         parser.error("dispatch count and GPU event sample stride must be nonnegative")
     counters = sorted(set(name.strip() for name in args.counters.split(",") if name.strip()))
@@ -202,7 +213,8 @@ def main() -> int:
         "slot_ms": args.slot_ms,
         "dispatches_per_active_slot": args.dispatches_per_active_slot or None,
         "gpu_event_sample_stride": args.gpu_event_sample_stride or None,
-        "counter_period_ms": args.period_ms,
+        "counter_period_ms": period_us / 1000.0,
+        "counter_period_us": period_us,
         "fast_sample_mode": args.fast_sample,
         "counters": counters,
         "measurement_seconds_per_run": seconds,
@@ -273,7 +285,7 @@ def main() -> int:
         monitor_cmd = [
             str(monitor_bin), "--device", str(args.device),
             "--seconds", f"{total_seconds:.6f}",
-            "--period-ms", str(args.period_ms),
+            *period_args,
             "--counters", ",".join(counters),
             "--out", str(run_dir / "samples.csv"),
             "--ready-file", str(monitor_ready),

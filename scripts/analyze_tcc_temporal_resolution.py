@@ -198,6 +198,7 @@ def main() -> int:
     timing = {
         "runs": len(run_metadata),
         "requested_period_ms": plan.get("counter_period_ms"),
+        "requested_period_us": plan.get("counter_period_us"),
         "sample_start_interval_median_ms": statistics.median(all_intervals)
         if all_intervals else None,
         "sample_start_interval_p95_ms": percentile(all_intervals, 0.95),
@@ -222,7 +223,7 @@ def main() -> int:
     (campaign / "temporal_summary.json").write_text(
         json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     lines = [
-        f"TCC_BUSY temporal-resolution analysis; slot={plan['slot_ms']} ms; requested sample period={plan.get('counter_period_ms')} ms.",
+        f"TCC_BUSY temporal-resolution analysis; slot={plan['slot_ms']} ms; requested sample period={plan.get('counter_period_us')} us.",
         "Feature: median of positive differences between adjacent aggregate samples in the middle 70% of each slot.",
         "Threshold evaluation: leave one complete read_t/read_s run out; train on the other read runs. Independent unit is the complete run; slots are nested observations.",
         f"Read LORO: {read_errors}/{read_test_symbols} errors; BER={read_ber}.",

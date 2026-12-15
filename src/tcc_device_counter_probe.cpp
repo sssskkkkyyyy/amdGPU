@@ -373,7 +373,7 @@ void run_local_workload(int device, const std::string& mode,
 int main(int argc, char** argv) {
   int device = 0;
   double seconds = 16.0;
-  int period_ms = 100;
+  int period_us = 100000;
   bool fast_sample = false;
   std::string counters_csv = "TCC_READ,TCC_REQ,TCC_BUSY";
   std::string output_path;
@@ -387,7 +387,10 @@ int main(int argc, char** argv) {
     const std::string arg = argv[i];
     if (arg == "--device" && i + 1 < argc) device = std::atoi(argv[++i]);
     else if (arg == "--seconds" && i + 1 < argc) seconds = std::atof(argv[++i]);
-    else if (arg == "--period-ms" && i + 1 < argc) period_ms = std::atoi(argv[++i]);
+    else if (arg == "--period-ms" && i + 1 < argc)
+      period_us = std::atoi(argv[++i]) * 1000;
+    else if (arg == "--period-us" && i + 1 < argc)
+      period_us = std::atoi(argv[++i]);
     else if (arg == "--fast-sample") fast_sample = true;
     else if (arg == "--counters" && i + 1 < argc) counters_csv = argv[++i];
     else if (arg == "--out" && i + 1 < argc) output_path = argv[++i];
@@ -400,7 +403,8 @@ int main(int argc, char** argv) {
       working_set_bytes = std::strtoull(argv[++i], nullptr, 10);
     else {
       std::fprintf(stderr,
-                   "usage: %s --device N --seconds S --period-ms MS --out CSV "
+                   "usage: %s --device N --seconds S "
+                   "(--period-ms MS | --period-us US) --out CSV "
                    "--ready-file PATH --start-file PATH "
                    "[--counters TCC_A,TCC_B] [--fast-sample] "
                    "[--local-mode read_t|sham --schedule CSV --work-log CSV "
@@ -408,7 +412,7 @@ int main(int argc, char** argv) {
       return 2;
     }
   }
-  if (device < 0 || seconds <= 0.0 || period_ms < 1 || output_path.empty() ||
+  if (device < 0 || seconds <= 0.0 || period_us < 0 || output_path.empty() ||
       ready_path.empty() || start_path.empty()) {
     std::fprintf(stderr, "ERROR: invalid or missing argument\n");
     return 2;
@@ -441,7 +445,8 @@ int main(int argc, char** argv) {
     return 5;
   }
   write_capabilities(meta);
-  meta << "device=" << device << "\nperiod_ms=" << period_ms
+  meta << "device=" << device << "\nperiod_us=" << period_us
+       << "\nperiod_ms=" << (static_cast<double>(period_us) / 1000.0)
        << "\nfast_sample=" << (fast_sample ? 1 : 0) << "\n";
   meta << "counters=";
   bool first_counter = true;
@@ -567,7 +572,17 @@ int main(int argc, char** argv) {
       if (local_input) hipFree(local_input);
       return 6;
     }
-    for (size_t i = 0; i < record_count; ++i) {
+    if (fast_sample && g_counter_names.size() == 1) {
+      double aggregate_value = 0.0;
+      for (size_t i = 0; i < record_count; ++i)
+        aggregate_value += records[i].counter_value;
+      output << sample << ',' << epoch_ns << ','
+             << g_counter_names.begin()->second << ",-1,aggregate_records="
+             << record_count << ','
+             << aggregate_value << ",0,not_queried,not_queried,"
+             << sample_begin_steady_ns << ',' << sample_end_steady_ns << ','
+             << sample_call_ns << ',' << sample_start_interval_ns << '\n';
+    } else for (size_t i = 0; i < record_count; ++i) {
       rocprofiler_counter_id_t counter_id{};
       std::string name = "unknown";
       const bool infer_single_counter = fast_sample && g_counter_names.size() == 1;
@@ -639,7 +654,7 @@ int main(int argc, char** argv) {
     }
     if (!fast_sample || sample % 20 == 19) output.flush();
     ++sample;
-    std::this_thread::sleep_for(std::chrono::milliseconds(period_ms));
+    std::this_thread::sleep_for(std::chrono::microseconds(period_us));
   }
   if (local_worker.joinable()) local_worker.join();
   if (worker_status.load() != 0) {
