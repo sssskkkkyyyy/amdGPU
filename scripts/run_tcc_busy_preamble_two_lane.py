@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import random
+import shutil
 import socket
 import subprocess
 import sys
@@ -61,6 +62,56 @@ def archive(out_dir: Path) -> Path:
     return archive_path
 
 
+def preserve_failed_attempt(run_dir: Path) -> Path:
+    attempts = run_dir / "attempts"
+    attempts.mkdir(exist_ok=True)
+    number = 1
+    while (attempts / f"attempt_{number:02d}").exists():
+        number += 1
+    attempt_dir = attempts / f"attempt_{number:02d}"
+    attempt_dir.mkdir()
+    for item in list(run_dir.iterdir()):
+        if item == attempts:
+            continue
+        shutil.move(str(item), str(attempt_dir / item.name))
+    return attempt_dir
+
+
+def resume_plan(out_dir: Path, expected: dict) -> tuple[list[tuple[str, int]], dict[str, int]]:
+    plan_path = out_dir / "plan.json"
+    if not plan_path.is_file():
+        raise ValueError(f"--resume requires an existing {plan_path}")
+    with plan_path.open(encoding="utf-8") as stream:
+        previous = json.load(stream)
+    keys = ("experiment", "device", "runs_per_group", "groups", "seed",
+            "preamble_slots", "payload_slots", "slot_ms", "counter_period_us",
+            "ops_per_active_lane_per_dispatch", "dispatches_per_target_slot",
+            "max_slot_jitter_us")
+    mismatches = [key for key in keys if previous.get(key) != expected.get(key)]
+    if mismatches:
+        raise ValueError("--resume parameters differ from the original plan: " +
+                         ", ".join(mismatches))
+    run_order = []
+    for run_id in previous.get("run_order", []):
+        try:
+            group, repetition = run_id.rsplit("_r", 1)
+            pair = (group, int(repetition))
+        except (ValueError, AttributeError) as exc:
+            raise ValueError(f"invalid run id in original plan: {run_id!r}") from exc
+        if pair[0] not in GROUPS or pair[1] < 1:
+            raise ValueError(f"invalid run id in original plan: {run_id!r}")
+        run_order.append(pair)
+    expected_ids = {f"{group}_r{repetition:02d}"
+                    for group in GROUPS
+                    for repetition in range(1, int(expected["runs_per_group"]) + 1)}
+    actual_ids = {f"{group}_r{repetition:02d}" for group, repetition in run_order}
+    seeds = previous.get("public_preamble_seeds", {})
+    if (len(run_order) != len(expected_ids) or actual_ids != expected_ids or
+            len(seeds) != len(expected_ids) or set(seeds) != expected_ids):
+        raise ValueError("original plan has an incomplete run order or preamble seed map")
+    return run_order, {key: int(value) for key, value in seeds.items()}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", type=int, default=0)
@@ -78,6 +129,8 @@ def main() -> int:
     parser.add_argument("--out", default="results/tcc_busy_preamble_two_lane_01")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--resume", action="store_true",
+                        help="continue an existing partial campaign; completed runs are skipped")
     args = parser.parse_args()
 
     if args.device < 0 or args.runs_per_group < 4:
@@ -154,21 +207,35 @@ def main() -> int:
     if os.name != "posix":
         print("campaign execution requires the Linux ROCm server", file=sys.stderr)
         return 2
-    if out_dir.exists():
-        print(f"output already exists; choose a new directory: {out_dir}",
-              file=sys.stderr)
-        return 2
-
-    out_dir.mkdir(parents=True)
-    pilot.write_json(out_dir / "plan.json", plan)
-    pilot.write_json(out_dir / "environment.json", {
-        "utc_epoch": time.time(), "hostname": socket.gethostname(),
-        "platform": sys.platform, "euid": os.geteuid(),
-        "groups": os.getgroups(),
-        "HIP_VISIBLE_DEVICES": os.environ.get("HIP_VISIBLE_DEVICES"),
-        "ROCR_VISIBLE_DEVICES": os.environ.get("ROCR_VISIBLE_DEVICES"),
-        "git_commit": pilot.git_commit(),
-    })
+    if args.resume:
+        if not out_dir.is_dir():
+            print(f"--resume requires an existing campaign directory: {out_dir}",
+                  file=sys.stderr)
+            return 2
+        try:
+            run_order, preamble_seeds = resume_plan(out_dir, plan)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            print(f"RESUME_REJECTED: {exc}", file=sys.stderr)
+            return 2
+        pilot.write_json(out_dir / f"resume_{int(time.time())}.json", {
+            "utc_epoch": time.time(), "arguments": vars(args),
+            "git_commit": pilot.git_commit(),
+        })
+    else:
+        if out_dir.exists():
+            print(f"output already exists; choose a new directory or use --resume: {out_dir}",
+                  file=sys.stderr)
+            return 2
+        out_dir.mkdir(parents=True)
+        pilot.write_json(out_dir / "plan.json", plan)
+        pilot.write_json(out_dir / "environment.json", {
+            "utc_epoch": time.time(), "hostname": socket.gethostname(),
+            "platform": sys.platform, "euid": os.geteuid(),
+            "groups": os.getgroups(),
+            "HIP_VISIBLE_DEVICES": os.environ.get("HIP_VISIBLE_DEVICES"),
+            "ROCR_VISIBLE_DEVICES": os.environ.get("ROCR_VISIBLE_DEVICES"),
+            "git_commit": pilot.git_commit(),
+        })
     try:
         monitor_bin, victim_bin = pilot.build(out_dir)
     except Exception as exc:
@@ -182,50 +249,67 @@ def main() -> int:
         return 0
 
     completed = []
-    try:
-        for index, (group, repetition) in enumerate(run_order, start=1):
-            run_id = f"{group}_r{repetition:02d}"
-            run_dir = out_dir / run_id
-            run_dir.mkdir()
-            labels = make_schedule(
-                run_dir / "schedule.csv",
-                preamble_seeds[run_id],
-                args.preamble_slots, args.payload_slots,
-                args.slot_ms / 1000.0)
-            print(f"[{index}/{len(run_order)}] {run_id}: "
-                  f"{args.preamble_slots} preamble + {args.payload_slots} payload slots",
-                  flush=True)
+    failures = []
+    for index, (group, repetition) in enumerate(run_order, start=1):
+        run_id = f"{group}_r{repetition:02d}"
+        run_dir = out_dir / run_id
+        complete_path = run_dir / "complete.json"
+        if complete_path.is_file():
             try:
-                result = pilot.run_one(
-                    run_dir, monitor_bin, victim_bin, args.device, group,
-                    labels, run_seconds, args.period_us,
-                    args.ops_per_lane_dispatch, args.dispatches_per_slot,
-                    args.max_slot_jitter_us)
-            except Exception as exc:
-                pilot.write_json(run_dir / "failed.json", {
-                    "run_id": run_id, "group": group,
-                    "status": "failed", "error": str(exc),
-                    "git_commit": pilot.git_commit(),
-                })
-                raise
+                with complete_path.open(encoding="utf-8") as stream:
+                    previous_result = json.load(stream)
+                if previous_result.get("status") == "complete":
+                    completed.append(previous_result)
+                    print(f"[{index}/{len(run_order)}] {run_id}: already complete, skipping",
+                          flush=True)
+                    continue
+            except (OSError, json.JSONDecodeError):
+                pass
+        run_dir.mkdir(exist_ok=True)
+        if any(run_dir.iterdir()):
+            attempt_dir = preserve_failed_attempt(run_dir)
+            print(f"[{index}/{len(run_order)}] {run_id}: preserving prior attempt at {attempt_dir}",
+                  flush=True)
+        labels = make_schedule(
+            run_dir / "schedule.csv",
+            preamble_seeds[run_id],
+            args.preamble_slots, args.payload_slots,
+            args.slot_ms / 1000.0)
+        print(f"[{index}/{len(run_order)}] {run_id}: "
+              f"{args.preamble_slots} preamble + {args.payload_slots} payload slots",
+              flush=True)
+        try:
+            result = pilot.run_one(
+                run_dir, monitor_bin, victim_bin, args.device, group,
+                labels, run_seconds, args.period_us,
+                args.ops_per_lane_dispatch, args.dispatches_per_slot,
+                args.max_slot_jitter_us)
             result["preamble_slots"] = args.preamble_slots
             result["payload_slots"] = args.payload_slots
-            pilot.write_json(run_dir / "complete.json", result)
+            pilot.write_json(complete_path, result)
             completed.append(result)
-    except Exception as exc:
+        except Exception as exc:
+            error = {"run_id": run_id, "group": group,
+                     "status": "failed", "error": str(exc),
+                     "git_commit": pilot.git_commit()}
+            pilot.write_json(run_dir / "failed.json", error)
+            failures.append(error)
+            print(f"RUN_FAILED: {run_id}: {exc}; continuing with remaining runs",
+                  file=sys.stderr, flush=True)
+
+    if failures:
         pilot.write_json(out_dir / "failed.json", {
-            "status": "partial", "error": str(exc),
+            "status": "partial", "failed_runs": failures,
             "completed_runs": len(completed), "expected_runs": len(run_order),
         })
-        archive_path = archive(out_dir)
-        print(f"Partial: {out_dir}\nERROR: {exc}\nArchive: {archive_path}",
-              file=sys.stderr, flush=True)
-        return 1
-
-    pilot.write_json(out_dir / "complete.json", {
-        "status": "complete", "expected_runs": len(run_order),
-        "completed_runs": len(completed), "git_commit": pilot.git_commit(),
-    })
+    else:
+        pilot.write_json(out_dir / "complete.json", {
+            "status": "complete", "expected_runs": len(run_order),
+            "completed_runs": len(completed), "git_commit": pilot.git_commit(),
+        })
+        stale_failure = out_dir / "failed.json"
+        if stale_failure.exists():
+            stale_failure.unlink()
     analyzer = [sys.executable,
                 str(ROOT / "scripts" / "analyze_tcc_busy_preamble_two_lane.py"),
                 str(out_dir)]
@@ -238,6 +322,12 @@ def main() -> int:
               f"Archive: {archive_path}", file=sys.stderr, flush=True)
         return 1
     archive_path = archive(out_dir)
+    if failures:
+        print(f"Partial: {out_dir}\nUnfinished runs: " +
+              ", ".join(item["run_id"] for item in failures) +
+              f"\nAnalysis: {out_dir / 'preamble_payload_analysis.txt'}\n"
+              f"Archive: {archive_path}", file=sys.stderr, flush=True)
+        return 1
     print(f"Complete: {out_dir}\nArchive: {archive_path}", flush=True)
     return 0
 
