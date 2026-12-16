@@ -52,7 +52,14 @@ def read_vectors(path: Path) -> tuple[dict[int, list[tuple[int, int, float]]], i
             if row["counter"] != "TCC_BUSY":
                 continue
             sample = int(row["sample"])
-            ordinal = int(row["record_index"])
+            dimension = row["dimensions"]
+            prefix = "DIMENSION_INSTANCE="
+            if dimension.startswith(prefix):
+                ordinal = int(dimension[len(prefix):])
+            else:
+                # Older fast-instances files stored the returned vector position
+                # without querying its DIMENSION_INSTANCE coordinate.
+                ordinal = int(row["record_index"])
             value = float(row["value"])
             epoch_ns = int(row["epoch_ns"])
             samples.setdefault(sample, {})[ordinal] = (epoch_ns, value)
@@ -92,6 +99,8 @@ def slot_rate(records: list[tuple[int, int, float]], lower_ns: int,
 def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
     slots: list[dict] = []
     quality: list[dict] = []
+    plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
+    timing_tolerance_us = float(plan.get("max_slot_lateness_us", 1000.0))
     for run_dir in sorted(path for path in root.iterdir() if path.is_dir()):
         complete_path = run_dir / "complete.json"
         if not complete_path.is_file():
@@ -102,6 +111,19 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
         schedule = read_csv(run_dir / "schedule.csv")
         vectors, partial = read_vectors(run_dir / "samples.csv")
         start_ns = int(float(metadata["start_epoch"]) * 1e9)
+        victim_rows = read_csv(run_dir / "victim.csv")
+        begin_drifts_us = []
+        lateness_us = []
+        for index, victim_row in enumerate(victim_rows):
+            duration_ns = int(float(schedule[index]["seconds"]) * 1e9)
+            expected_begin_ns = start_ns + index * duration_ns
+            begin_drifts_us.append(
+                (int(victim_row["begin_epoch_ns"]) - expected_begin_ns) / 1000.0)
+            lateness_us.append(float(victim_row["slot_lateness_us"]))
+        max_abs_begin_drift_us = max((abs(value) for value in begin_drifts_us), default=float("inf"))
+        max_slot_lateness_us = max(lateness_us, default=float("inf"))
+        timing_valid = (max_abs_begin_drift_us <= timing_tolerance_us and
+                        max_slot_lateness_us <= timing_tolerance_us)
         reset_count = 0
         for index, slot in enumerate(schedule):
             duration_ns = int(float(slot["seconds"]) * 1e9)
@@ -135,6 +157,7 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
                 "lane0_correct": "",
                 "lane1_correct": "",
                 "symbol_correct": "",
+                "timing_valid": timing_valid,
             })
         quality.append({
             "run_id": run_dir.name,
@@ -145,6 +168,10 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
             "target_ordinals_present": all(
                 bool(vectors.get(LANE_ORDINALS[lane])) for lane in LANE_ORDINALS),
             "counter_negative_resets": reset_count,
+            "max_abs_slot_begin_drift_us": max_abs_begin_drift_us,
+            "max_slot_lateness_us": max_slot_lateness_us,
+            "timing_tolerance_us": timing_tolerance_us,
+            "timing_valid": timing_valid,
             "valid_lane0_slots": sum(row["lane0_busy_delta_per_s"] is not None
                                       for row in slots if row["run_id"] == run_dir.name),
             "valid_lane1_slots": sum(row["lane1_busy_delta_per_s"] is not None
@@ -153,12 +180,17 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
     return slots, quality
 
 
-def fit_threshold(rows: list[dict], lane: str) -> dict:
+def fit_threshold(rows: list[dict], lane: str,
+                  other_lane_fixed_zero: bool = False) -> dict:
     field = f"{lane}_busy_delta_per_s"
     label_field = f"{lane}_label"
+    other_lane = "lane1" if lane == "lane0" else "lane0"
     by_run: dict[str, dict[int, list[float]]] = {}
     for row in rows:
-        if row["group"] != "target_train" or row[field] is None:
+        if (row["group"] != "target_train" or row[field] is None or
+                not row["timing_valid"]):
+            continue
+        if other_lane_fixed_zero and int(row[f"{other_lane}_label"]) != 0:
             continue
         by_run.setdefault(row["run_id"], {0: [], 1: []})[
             int(row[label_field])].append(float(row[field]))
@@ -178,6 +210,7 @@ def fit_threshold(rows: list[dict], lane: str) -> dict:
         "threshold": (center0 + center1) / 2.0,
         "active_is_higher": center1 > center0,
         "fitted_from": "target_train only",
+        "other_lane_fixed_zero": other_lane_fixed_zero,
     }
 
 
@@ -190,12 +223,13 @@ def summarize_runs(rows: list[dict]) -> list[dict]:
         valid0 = [row for row in run_rows if row["lane0_correct"] != ""]
         valid1 = [row for row in run_rows if row["lane1_correct"] != ""]
         valid_both = [row for row in run_rows if row["symbol_correct"] != ""]
-        errors0 = sum(row["lane0_correct"] == "0" for row in valid0)
-        errors1 = sum(row["lane1_correct"] == "0" for row in valid1)
-        errors_symbol = sum(row["symbol_correct"] == "0" for row in valid_both)
+        errors0 = sum(int(row["lane0_correct"]) == 0 for row in valid0)
+        errors1 = sum(int(row["lane1_correct"]) == 0 for row in valid1)
+        errors_symbol = sum(int(row["symbol_correct"]) == 0 for row in valid_both)
         summary.append({
             "run_id": run_id,
             "group": run_rows[0]["group"],
+            "timing_valid": run_rows[0]["timing_valid"],
             "valid_lane0_slots": len(valid0),
             "lane0_errors": errors0,
             "lane0_BER": errors0 / len(valid0) if valid0 else None,
@@ -205,7 +239,7 @@ def summarize_runs(rows: list[dict]) -> list[dict]:
             "valid_symbol_slots": len(valid_both),
             "symbol_errors": errors_symbol,
             "symbol_error_rate": errors_symbol / len(valid_both) if valid_both else None,
-            "exact_two_bit_accuracy": (sum(row["symbol_correct"] == "1" for row in valid_both) /
+            "exact_two_bit_accuracy": (sum(int(row["symbol_correct"]) == 1 for row in valid_both) /
                                        len(valid_both) if valid_both else None),
             "lane0_feature_median": median([float(row["lane0_busy_delta_per_s"])
                                              for row in run_rows
@@ -237,10 +271,40 @@ def symbol_features(rows: list[dict]) -> list[dict]:
     return out
 
 
+def isolated_lane_summary(rows: list[dict], lane: str,
+                          threshold_info: dict) -> list[dict]:
+    field = f"{lane}_busy_delta_per_s"
+    label_field = f"{lane}_label"
+    other_lane = "lane1" if lane == "lane0" else "lane0"
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        if (row["timing_valid"] and int(row[f"{other_lane}_label"]) == 0 and
+                row[field] is not None):
+            grouped.setdefault(row["run_id"], []).append(row)
+    summaries = []
+    for run_id, subset in sorted(grouped.items()):
+        errors = 0
+        for row in subset:
+            active = (float(row[field]) > float(threshold_info["threshold"])
+                      if threshold_info["active_is_higher"] else
+                      float(row[field]) < float(threshold_info["threshold"]))
+            errors += int(bool(active) != bool(int(row[label_field])))
+        summaries.append({
+            "run_id": run_id,
+            "group": subset[0]["group"],
+            "lane": lane,
+            "other_lane_fixed": 0,
+            "valid_slots": len(subset),
+            "errors": errors,
+            "BER": errors / len(subset) if subset else None,
+        })
+    return summaries
+
+
 def lane_effects(rows: list[dict]) -> list[dict]:
     by_run: dict[str, list[dict]] = {}
     for row in rows:
-        if row["group"] != "target_test":
+        if row["group"] != "target_test" or not row["timing_valid"]:
             continue
         by_run.setdefault(row["run_id"], []).append(row)
     effects = []
@@ -275,12 +339,33 @@ def main() -> int:
         parser.error(f"campaign directory does not exist: {root}")
 
     rows, quality = collect_slots(root)
+    write_csv(root / "run_quality.csv", quality)
+    all_valid_runs = {item["run_id"] for item in quality if item["timing_valid"]}
+    valid_rows = [row for row in rows if row["run_id"] in all_valid_runs]
     try:
         thresholds = {lane: fit_threshold(rows, lane)
                       for lane in ("lane0", "lane1")}
+        isolated_thresholds = {
+            lane: fit_threshold(rows, lane, other_lane_fixed_zero=True)
+            for lane in ("lane0", "lane1")
+        }
     except ValueError as exc:
         (root / "analysis_failed.json").write_text(
             json.dumps({"error": str(exc)}, indent=2) + "\n", encoding="utf-8")
+        invalid = [item for item in quality if not item["timing_valid"]]
+        report = [
+            "# Two-lane TCC_BUSY analysis not valid",
+            "",
+            f"Cannot fit frozen lane thresholds from timing-valid training runs: {exc}",
+            f"Timing rule: absolute slot-start drift and slot-end lateness must each be <= {quality[0]['timing_tolerance_us'] if quality else 1000} us.",
+            f"Runs passing timing checks: {len(all_valid_runs)}/{len(quality)}.",
+            "BER and throughput are not reported because timing-invalid runs cannot support per-slot labels.",
+            "",
+            "Invalid runs:",
+            *[f"- {item['run_id']}: begin drift={item['max_abs_slot_begin_drift_us']:.3f} us, lateness={item['max_slot_lateness_us']:.3f} us"
+              for item in invalid],
+        ]
+        (root / "analysis.txt").write_text("\n".join(report) + "\n", encoding="utf-8")
         print(f"ANALYSIS_FAILED: {exc}")
         return 1
 
@@ -288,7 +373,7 @@ def main() -> int:
         predictions = []
         for lane in ("lane0", "lane1"):
             value = row[f"{lane}_busy_delta_per_s"]
-            if value is None:
+            if value is None or not row["timing_valid"]:
                 row[f"{lane}_prediction"] = ""
                 row[f"{lane}_correct"] = ""
                 predictions.append(None)
@@ -309,16 +394,22 @@ def main() -> int:
             row["symbol_prediction"] = predicted_symbol
             row["symbol_correct"] = int(predicted_symbol == row["symbol"])
 
-    run_rows = summarize_runs(rows)
-    effects = lane_effects(rows)
-    sym_features = symbol_features(rows)
+    run_rows = summarize_runs(valid_rows)
+    effects = lane_effects(valid_rows)
+    sym_features = symbol_features(valid_rows)
+    isolated_rows = [summary for lane in ("lane0", "lane1")
+                     for summary in isolated_lane_summary(
+                         rows, lane, isolated_thresholds[lane])]
     write_csv(root / "lane_slot_features.csv", rows)
-    write_csv(root / "run_quality.csv", quality)
     write_csv(root / "run_summary.csv", run_rows)
+    write_csv(root / "isolated_lane_summary.csv", isolated_rows)
     write_csv(root / "symbol_feature_summary.csv", sym_features)
     write_csv(root / "within_run_lane_effects.csv", effects)
     (root / "frozen_lane_thresholds.json").write_text(
         json.dumps(thresholds, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (root / "frozen_isolated_lane_thresholds.json").write_text(
+        json.dumps(isolated_thresholds, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8")
 
     lines = [
         "# Two-lane TCC_BUSY feasibility analysis",
@@ -328,6 +419,8 @@ def main() -> int:
         "Thresholds are fitted separately per lane using target_train whole-run class medians only; target_test and sham labels are held out from fitting.",
         "Independent unit: complete run. Slots and counter samples are nested observations.",
         "Each slot feature is the positive TCC_BUSY counter delta per second over the central 60% of the slot, requiring at least two complete sample intervals.",
+        f"Timing validity requires absolute slot-start drift and slot-end lateness <= {quality[0]['timing_tolerance_us'] if quality else 1000:.0f} us; runs failing this rule are excluded as a whole.",
+        f"Timing-valid runs: {len(all_valid_runs)}/{len(quality)}.",
         "",
         "## Frozen thresholds",
         "",
@@ -336,9 +429,11 @@ def main() -> int:
         info = thresholds[lane]
         lines.append(
             f"- {lane} ordinal {info['ordinal_coordinate']}: threshold={info['threshold']:.6f}, active_is_higher={info['active_is_higher']}, training run medians={info['class_median']}.")
-    lines.extend(["", "## Held-out performance", ""])
+    lines.extend(["", "## Performance by split", "",
+                  "target_train is a fit diagnostic because its labels were used to select thresholds; only target_test is held out. sham is a negative control."])
     for group in ("target_train", "target_test", "sham"):
         subset = [row for row in run_rows if row["group"] == group]
+        all_group_runs = sum(item["group"] == group for item in quality)
         lane0_bers = [float(row["lane0_BER"]) for row in subset if row["lane0_BER"] is not None]
         lane1_bers = [float(row["lane1_BER"]) for row in subset if row["lane1_BER"] is not None]
         symbol_errors = [float(row["symbol_error_rate"]) for row in subset
@@ -349,10 +444,24 @@ def main() -> int:
         ci1 = bootstrap_median_ci(lane1_bers, 20261221 + len(group))
         cis = bootstrap_median_ci(symbol_errors, 20261222 + len(group))
         lines.append(
-            f"- {group}: runs={len(subset)}, median lane0 BER={median(lane0_bers)} CI95={ci0}, median lane1 BER={median(lane1_bers)} CI95={ci1}, median two-bit symbol error={median(symbol_errors)} CI95={cis}, median exact-symbol accuracy={median(exact)}.")
+            f"- {group}: timing-valid runs={len(subset)}/{all_group_runs}, median lane0 BER={median(lane0_bers)} CI95={ci0}, median lane1 BER={median(lane1_bers)} CI95={ci1}, median two-bit symbol error={median(symbol_errors)} CI95={cis}, median exact-symbol accuracy={median(exact)}.")
         for row in subset:
             lines.append(
                 f"  - {row['run_id']}: valid lane slots={row['valid_lane0_slots']}/{row['valid_lane1_slots']}, BER={row['lane0_BER']}/{row['lane1_BER']}, symbol error={row['symbol_error_rate']}, exact accuracy={row['exact_two_bit_accuracy']}")
+
+    lines.extend(["", "## Isolated-lane decoding (other lane fixed at 0)", "",
+                  "This secondary analysis fits a separate threshold using only target_train slots where the other address lane is idle. It tests one sender address at a time and does not demonstrate simultaneous two-lane transmission."])
+    for lane in ("lane0", "lane1"):
+        info = isolated_thresholds[lane]
+        lines.append(
+            f"- {lane} (ordinal {info['ordinal_coordinate']}): isolated threshold={info['threshold']:.6f}, active_is_higher={info['active_is_higher']}; training class centers={info['class_median']}.")
+        for group in ("target_train", "target_test", "sham"):
+            subset = [row for row in isolated_rows
+                      if row["lane"] == lane and row["group"] == group]
+            bers = [float(row["BER"]) for row in subset if row["BER"] is not None]
+            ci = bootstrap_median_ci(bers, 20261223 + len(group) + len(lane))
+            lines.append(
+                f"  - {group}: timing-valid runs={len(subset)}, median run BER={median(bers)}, run-bootstrap 95% CI={ci}; per-run={[(row['run_id'], row['BER']) for row in subset]}")
 
     test_runs = [row for row in run_rows if row["group"] == "target_test"]
     correct_bits = sum(
@@ -362,19 +471,18 @@ def main() -> int:
     valid_bits = sum(int(row["valid_lane0_slots"]) + int(row["valid_lane1_slots"])
                      for row in test_runs)
     slot_ms = float(json.loads((root / "plan.json").read_text(encoding="utf-8"))["slot_ms"])
-    scheduled_test_seconds = sum(int(row["valid_symbol_slots"]) for row in test_runs) * slot_ms / 1000.0
     gross_rate = 2.0 / (slot_ms / 1000.0)
-    correct_rate = correct_bits / scheduled_test_seconds if scheduled_test_seconds > 0 else 0.0
     lines.extend([
         "",
         "## Rate interpretation",
         "",
-        f"Nominal raw rate at the tested symbol duration is {gross_rate:.1f} bits/s (two uncoded bits per slot). Held-out test lane bit accuracy corresponds to {correct_rate:.1f} correctly decoded bits/s across valid slots, before framing, synchronization, or error correction; this is a controlled aligned-window estimate, not a production covert-channel throughput claim.",
-        f"Valid decoded bits={correct_bits}/{valid_bits}; target_test complete runs={len(test_runs)}.",
+        f"The nominal input rate is {gross_rate:.1f} uncoded bits/s (two bits per {slot_ms:g} ms symbol). This is only the offered rate. The held-out two-lane decoder is at chance in this pilot, so no usable covert-channel goodput is claimed.",
+        f"Descriptive bit decisions={correct_bits}/{valid_bits}; target_test complete runs={len(test_runs)}. Slots are nested within runs and are not independent samples.",
         "",
         "## Limits and reading the pilot",
         "",
         "A result supports two separately decodable synthetic lanes only if both target_test BERs are clearly below the sham BERs and the two-bit symbol error is low across independent runs. A strong aggregate signal alone is insufficient.",
+        "When all held-out run BERs are identical (for example, all zero), a run-bootstrap interval is degenerate; it does not establish a zero population BER.",
         "Sham should be near chance: lane BER about 0.5 and exact two-bit accuracy about 0.25. Strong sham decoding indicates schedule leakage, temporal drift, or analysis error.",
         "The experiment tests coordinates 26 and 17 from the prior profiler address map. It neither validates all 32 physical TCCs nor proves ordinal-to-TCC identity.",
         "The victim and observer share a Unix account, slot boundaries are harness-aligned, and the traffic is synthetic. No real secret is recovered.",

@@ -13,10 +13,9 @@
 namespace {
 
 constexpr unsigned int kThreads = 256;
-constexpr unsigned int kOpsPerLaneDispatch = 1u << 17;
-constexpr unsigned int kPairOpsPerDispatch = 2u * kOpsPerLaneDispatch;
 constexpr unsigned int kWordOffsetLane0 = 0;
 constexpr unsigned int kWordOffsetLane1 = 256 / sizeof(uint32_t);
+constexpr double kMaximumAllowedLatenessUs = 5000.0;
 
 struct Slot {
   std::string symbol;
@@ -95,16 +94,27 @@ double wait_for_start_file(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 7) {
+  if (argc != 9) {
     std::fprintf(stderr,
-                 "usage: %s DEVICE target|sham SCHEDULE.csv START_FILE READY_FILE LOG.csv\n",
+                 "usage: %s DEVICE target|sham SCHEDULE.csv START_FILE READY_FILE LOG.csv OPS_PER_LANE MAX_LATENESS_US\n",
                  argv[0]);
     return 2;
   }
   const int device = std::atoi(argv[1]);
   const std::string mode = argv[2];
+  const unsigned int ops_per_lane = static_cast<unsigned int>(std::strtoul(argv[7], nullptr, 10));
+  const double max_lateness_us = std::strtod(argv[8], nullptr);
   if (device < 0 || (mode != "target" && mode != "sham")) {
     std::fprintf(stderr, "ERROR: invalid device or mode\n");
+    return 2;
+  }
+  if (ops_per_lane == 0 || ops_per_lane > (1u << 17)) {
+    std::fprintf(stderr, "ERROR: OPS_PER_LANE must be in 1..131072\n");
+    return 2;
+  }
+  if (max_lateness_us <= 0.0 ||
+      max_lateness_us > kMaximumAllowedLatenessUs) {
+    std::fprintf(stderr, "ERROR: MAX_LATENESS_US must be in (0, 5000]\n");
     return 2;
   }
 
@@ -128,8 +138,9 @@ int main(int argc, char** argv) {
     return 3;
   }
   std::fprintf(stderr,
-               "mode=%s allocation_base=0x%llx lane0_offset=0 lane1_offset=256\n",
-               mode.c_str(), static_cast<unsigned long long>(base));
+               "mode=%s allocation_base=0x%llx lane0_offset=0 lane1_offset=256 ops_per_lane=%u max_lateness_us=%.3f\n",
+               mode.c_str(), static_cast<unsigned long long>(base),
+               ops_per_lane, max_lateness_us);
 
   std::ofstream ready(argv[5]);
   ready << "ready\n";
@@ -164,32 +175,36 @@ int main(int argc, char** argv) {
 
     if (mode == "target" && (lane0_active || lane1_active)) {
       while (epoch_seconds() < slot_end) {
+        const unsigned int pair_ops = 2u * ops_per_lane;
+        const unsigned int pair_blocks = (pair_ops + kThreads - 1) / kThreads;
+        const unsigned int single_blocks =
+            (ops_per_lane + kThreads - 1) / kThreads;
         if (lane0_active && lane1_active) {
           hipLaunchKernelGGL(atomic_two_lanes,
-                             dim3(kPairOpsPerDispatch / kThreads),
+                             dim3(pair_blocks),
                              dim3(kThreads), 0, 0, target,
-                             kPairOpsPerDispatch);
+                             pair_ops);
           if (!hip_ok(hipGetLastError(), "launch atomic_two_lanes") ||
               !hip_ok(hipDeviceSynchronize(), "sync atomic_two_lanes")) {
             hipFree(target);
             return 5;
           }
-          lane0_ops += kOpsPerLaneDispatch;
-          lane1_ops += kOpsPerLaneDispatch;
+          lane0_ops += ops_per_lane;
+          lane1_ops += ops_per_lane;
         } else {
           const unsigned int word = lane0_active ? kWordOffsetLane0
                                                   : kWordOffsetLane1;
           hipLaunchKernelGGL(atomic_one,
-                             dim3(kOpsPerLaneDispatch / kThreads),
+                             dim3(single_blocks),
                              dim3(kThreads), 0, 0, target, word,
-                             kOpsPerLaneDispatch);
+                             ops_per_lane);
           if (!hip_ok(hipGetLastError(), "launch atomic_one") ||
               !hip_ok(hipDeviceSynchronize(), "sync atomic_one")) {
             hipFree(target);
             return 5;
           }
-          if (lane0_active) lane0_ops += kOpsPerLaneDispatch;
-          if (lane1_active) lane1_ops += kOpsPerLaneDispatch;
+          if (lane0_active) lane0_ops += ops_per_lane;
+          if (lane1_active) lane1_ops += ops_per_lane;
         }
         ++dispatches;
       }
@@ -208,6 +223,13 @@ int main(int argc, char** argv) {
         << ',' << dispatches << ',' << lane0_ops << ',' << lane1_ops << ','
         << work_us << ',' << lateness_us << '\n';
     log.flush();
+    if (lateness_us > max_lateness_us) {
+      std::fprintf(stderr,
+                   "ERROR: slot %zu overran by %.3f us (limit %.3f us); stop before labels drift\n",
+                   slot_index, lateness_us, max_lateness_us);
+      hipFree(target);
+      return 9;
+    }
     slot_start = slot_end;
   }
 

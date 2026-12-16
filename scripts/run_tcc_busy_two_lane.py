@@ -118,22 +118,24 @@ def make_schedule(path: Path, seed: int, slots: int,
     return labels
 
 
-def check_sample_vectors(path: Path) -> tuple[int, int, dict[str, int]]:
+def check_sample_vectors(path: Path) -> tuple[int, int]:
     by_sample: dict[int, set[int]] = {}
-    id_by_index: dict[int, int] = {}
     with path.open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
             if row["counter"] != "TCC_BUSY":
                 continue
             sample = int(row["sample"])
-            index = int(row["record_index"])
-            record_id = int(row["record_id"])
-            by_sample.setdefault(sample, set()).add(index)
-            previous_id = id_by_index.setdefault(index, record_id)
-            if previous_id != record_id:
+            dimension = row["dimensions"]
+            prefix = "DIMENSION_INSTANCE="
+            if not dimension.startswith(prefix):
                 raise RuntimeError(
-                    f"sampler record identity changed at vector index {index}: "
-                    f"{previous_id} -> {record_id}")
+                    f"sample {sample} lacks queried DIMENSION_INSTANCE coordinate: {dimension}")
+            try:
+                position = int(dimension[len(prefix):])
+            except ValueError as exc:
+                raise RuntimeError(
+                    f"sample {sample} has invalid instance position: {dimension}") from exc
+            by_sample.setdefault(sample, set()).add(position)
     expected = set(range(32))
     invalid = [sample for sample, indices in by_sample.items()
                if indices != expected]
@@ -142,13 +144,15 @@ def check_sample_vectors(path: Path) -> tuple[int, int, dict[str, int]]:
     if invalid:
         first = invalid[0]
         raise RuntimeError(
-            f"sample {first} has record indices {sorted(by_sample[first])}; expected 0..31")
-    return len(by_sample), len(invalid), {str(k): v for k, v in sorted(id_by_index.items())}
+            f"sample {first} has DIMENSION_INSTANCE coordinates "
+            f"{sorted(by_sample[first])}; expected 0..31")
+    return len(by_sample), len(invalid)
 
 
 def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
             device: int, group: str, labels: list[str], seconds: float,
-            period_us: int) -> dict:
+            period_us: int, ops_per_lane: int,
+            max_slot_jitter_us: float) -> dict:
     start_path = run_dir / "start_at.txt"
     monitor_ready = run_dir / "monitor.ready"
     victim_ready = run_dir / "victim.ready"
@@ -166,7 +170,8 @@ def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
         str(victim_bin), str(device),
         "sham" if group == "sham" else "target",
         str(run_dir / "schedule.csv"), str(start_path),
-        str(victim_ready), str(run_dir / "victim.csv"),
+        str(victim_ready), str(run_dir / "victim.csv"), str(ops_per_lane),
+        f"{max_slot_jitter_us:.3f}",
     ]
     write_json(run_dir / "commands.json", {
         "monitor": monitor_cmd, "victim": victim_cmd,
@@ -195,21 +200,33 @@ def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
             if monitor_code or victim_code:
                 raise RuntimeError(
                     f"sampler_exit={monitor_code}, victim_exit={victim_code}")
-        sample_count, _, record_ids = check_sample_vectors(run_dir / "samples.csv")
+        sample_count, _ = check_sample_vectors(run_dir / "samples.csv")
         with (run_dir / "victim.csv").open(newline="", encoding="utf-8") as stream:
             victim_rows = list(csv.DictReader(stream))
         if len(victim_rows) != len(labels):
             raise RuntimeError(f"victim logged {len(victim_rows)}/{len(labels)} slots")
         if [row["symbol"] for row in victim_rows] != labels:
             raise RuntimeError("victim symbol log differs from its blinded schedule")
+        slot_seconds = seconds / len(labels)
+        max_abs_begin_drift_us = max(
+            (abs(int(row["begin_epoch_ns"]) -
+                 int((start_epoch + index * slot_seconds) * 1e9)) / 1000.0
+             for index, row in enumerate(victim_rows)), default=0.0)
+        max_slot_lateness_us = max(float(row["slot_lateness_us"])
+                                   for row in victim_rows)
+        if (max_abs_begin_drift_us > max_slot_jitter_us or
+                max_slot_lateness_us > max_slot_jitter_us):
+            raise RuntimeError(
+                f"slot timing invalid: max_begin_drift={max_abs_begin_drift_us:.3f} us, "
+                f"max_lateness={max_slot_lateness_us:.3f} us, "
+                f"limit={max_slot_jitter_us:.3f} us")
         run_result = {
             "run_id": run_dir.name, "group": group, "status": "complete",
             "start_epoch": start_epoch, "scheduled_seconds": seconds,
             "slots": len(labels),
             "symbol_counts": {symbol: labels.count(symbol) for symbol in SYMBOLS},
             "sample_count": sample_count,
-            "record_indices_per_sample": 32,
-            "record_id_by_vector_index": record_ids,
+            "dimension_instance_positions_per_sample": 32,
             "victim_dispatches": sum(int(row["dispatches"]) for row in victim_rows),
             "victim_lane0_atomic_ops": sum(int(row["lane0_atomic_ops"])
                                              for row in victim_rows),
@@ -217,6 +234,7 @@ def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
                                              for row in victim_rows),
             "max_slot_lateness_us": max(float(row["slot_lateness_us"])
                                          for row in victim_rows),
+            "max_abs_slot_begin_drift_us": max_abs_begin_drift_us,
             "git_commit": git_commit(),
         }
         write_json(run_dir / "complete.json", run_result)
@@ -233,12 +251,16 @@ def main() -> int:
                         help="independent complete runs per group; default 8")
     parser.add_argument("--slots", type=int, default=64,
                         help="balanced four-symbol slots per run; default 64")
-    parser.add_argument("--slot-ms", type=int, default=10,
-                        help="symbol duration; default 10 ms")
+    parser.add_argument("--slot-ms", type=int, default=100,
+                        help="symbol duration; default 100 ms")
     parser.add_argument("--period-us", type=int, default=1000,
                         help="counter polling sleep; default 1000 us")
+    parser.add_argument("--ops-per-lane-dispatch", type=int, default=8192,
+                        help="atomic operations per active lane per kernel; default 8192")
+    parser.add_argument("--max-slot-jitter-us", type=float, default=5000.0,
+                        help="maximum absolute slot-start drift or end lateness per run")
     parser.add_argument("--seed", type=int, default=20261220)
-    parser.add_argument("--out", default="results/tcc_busy_two_lane_01")
+    parser.add_argument("--out", default="results/tcc_busy_two_lane_02")
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--plan-only", action="store_true")
     args = parser.parse_args()
@@ -247,8 +269,12 @@ def main() -> int:
         parser.error("--device must be nonnegative and --runs-per-group >= 4")
     if args.slots < 32 or args.slots % 4:
         parser.error("--slots must be >= 32 and divisible by four")
-    if args.slot_ms < 5 or args.period_us < 100:
-        parser.error("--slot-ms must be >= 5 and --period-us >= 100")
+    if args.slot_ms < 10 or args.period_us < 100:
+        parser.error("--slot-ms must be >= 10 and --period-us >= 100")
+    if not (1 <= args.ops_per_lane_dispatch <= (1 << 17)):
+        parser.error("--ops-per-lane-dispatch must be in 1..131072")
+    if not (0 < args.max_slot_jitter_us <= 5000):
+        parser.error("--max-slot-jitter-us must be in (0, 5000]")
 
     out_dir = Path(args.out).resolve()
     if out_dir == ROOT or ROOT not in out_dir.parents:
@@ -265,18 +291,20 @@ def main() -> int:
     plan = {
         "experiment": out_dir.name,
         "device": args.device,
-        "sensor": "TCC_BUSY instance-vector samples from a separate ordinary-user process",
+        "sensor": "TCC_BUSY samples keyed by queried DIMENSION_INSTANCE positions from a separate ordinary-user process",
         "victim": "separate same-UID HIP process issuing atomicAdd traffic at relative offsets 0 and 256 bytes",
         "lane_mapping_hypothesis": TARGET_ORDINALS,
         "mapping_caveat": "ordinal coordinates came from prior per-kernel profiler records; they are not established physical TCC identifiers",
         "symbol_encoding": {"lane0": "offset 0", "lane1": "offset 256", "symbols": list(SYMBOLS)},
-        "per_active_lane_atomic_ops_per_dispatch": 1 << 17,
+        "per_active_lane_atomic_ops_per_dispatch": args.ops_per_lane_dispatch,
         "pair_dispatch": "one kernel alternating equal atomics between the two lane addresses",
         "groups": list(GROUPS),
         "runs_per_group": args.runs_per_group,
         "slots_per_run": args.slots,
         "slot_ms": args.slot_ms,
         "counter_period_us": args.period_us,
+        "max_slot_jitter_us": args.max_slot_jitter_us,
+        "max_slot_lateness_us": args.max_slot_jitter_us,
         "balanced_symbols_per_run": args.slots // len(SYMBOLS),
         "independent_unit": "whole run; slots and sensor samples are repeated observations nested within a run",
         "training": "lane-specific thresholds fit only on target_train complete runs",
@@ -299,7 +327,7 @@ def main() -> int:
     if args.plan_only:
         print(json.dumps(plan, indent=2))
         print("\nSuggested server command:")
-        print("  python3 scripts/run_tcc_busy_two_lane.py --device 0 --runs-per-group 8 --slots 64 --slot-ms 10 --period-us 1000 --seed 20261220 --out results/tcc_busy_two_lane_01")
+        print("  python3 scripts/run_tcc_busy_two_lane.py --device 0 --runs-per-group 8 --slots 64 --slot-ms 100 --period-us 1000 --ops-per-lane-dispatch 8192 --max-slot-jitter-us 5000 --seed 20261221 --out results/tcc_busy_two_lane_02")
         return 0
     if os.name != "posix":
         print("campaign execution requires the Linux ROCm server", file=sys.stderr)
@@ -351,7 +379,9 @@ def main() -> int:
                   flush=True)
             try:
                 result = run_one(run_dir, monitor_bin, victim_bin, args.device,
-                                 group, labels, run_seconds, args.period_us)
+                                 group, labels, run_seconds, args.period_us,
+                                 args.ops_per_lane_dispatch,
+                                 args.max_slot_jitter_us)
             except Exception as exc:
                 write_json(run_dir / "failed.json", {
                     "run_id": run_id, "group": group, "status": "failed",

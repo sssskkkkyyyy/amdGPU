@@ -618,8 +618,25 @@ int main(int argc, char** argv) {
       std::string dimensions = "none";
       std::string dimension_query_statuses = "none";
       std::string dimension_zero_probes = "none";
-      if (counter_id_status == ROCPROFILER_STATUS_SUCCESS && !fast_sample &&
-          !fast_instances) {
+      if (counter_id_status == ROCPROFILER_STATUS_SUCCESS && fast_instances) {
+        auto found = g_counter_dimensions.find(counter_id.handle);
+        if (found != g_counter_dimensions.end()) {
+          for (const auto& dimension : found->second) {
+            if (dimension.name != "DIMENSION_INSTANCE") continue;
+            size_t position = 0;
+            const auto query_status = rocprofiler_query_record_dimension_position(
+                records[i].id, dimension.id, &position);
+            dimensions = dimension.name + "=" +
+                (query_status == ROCPROFILER_STATUS_SUCCESS
+                     ? std::to_string(position)
+                     : std::string("error"));
+            dimension_query_statuses = dimension.name + ":" +
+                std::to_string(static_cast<int>(query_status));
+            dimension_zero_probes = "not_queried";
+            break;
+          }
+        }
+      } else if (counter_id_status == ROCPROFILER_STATUS_SUCCESS && !fast_sample) {
         auto found = g_counter_dimensions.find(counter_id.handle);
         if (found != g_counter_dimensions.end() && !found->second.empty()) {
           dimensions.clear();
@@ -658,11 +675,8 @@ int main(int argc, char** argv) {
           }
         }
       }
-      const std::string dimension_label = fast_instances
-          ? "fast_record_index=" + std::to_string(i)
-          : dimensions;
       output << sample << ',' << epoch_ns << ',' << name << ',' << i << ','
-             << dimension_label << ',' << records[i].counter_value << ','
+             << dimensions << ',' << records[i].counter_value << ','
              << static_cast<unsigned long long>(records[i].id) << ','
              << dimension_query_statuses << ',' << dimension_zero_probes << ','
              << sample_begin_steady_ns << ',' << sample_end_steady_ns
