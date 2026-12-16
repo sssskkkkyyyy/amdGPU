@@ -26,6 +26,12 @@ __global__ void counter_atomic_address(uint32_t* base, unsigned word_offset,
     if (index < accesses) atomicAdd(base + word_offset, 1u);
 }
 
+__global__ void counter_atomic_address_pair(uint32_t* base, unsigned word_a,
+                                            unsigned word_b, unsigned accesses) {
+    const unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
+    if (index < accesses) atomicAdd(base + ((index & 1u) ? word_b : word_a), 1u);
+}
+
 __global__ void counter_scrub(const volatile uint32_t* input, uint32_t* sink,
                               unsigned elements) {
     const unsigned index = blockIdx.x * blockDim.x + threadIdx.x;
@@ -38,10 +44,23 @@ struct Condition {
     unsigned chunk_index;
     unsigned byte_offset;
     unsigned word_offset;
+    unsigned byte_offset_b;
+    unsigned word_offset_b;
+    unsigned accesses;
+    bool pair;
     std::string token;
 };
 
 Condition parse_condition(const std::string& token) {
+    if (token == "A") return {0, 0, 0, 0, 0, 0, 1u << 17, false, token};
+    if (token == "B") return {0, 0, 8192, 8192 / sizeof(uint32_t), 0, 0,
+                               1u << 17, false, token};
+    if (token == "C") return {0, 0, 256, 256 / sizeof(uint32_t), 0, 0,
+                               1u << 17, false, token};
+    if (token == "S") return {0, 0, 0, 0, 8192, 8192 / sizeof(uint32_t),
+                               1u << 18, true, token};
+    if (token == "D") return {0, 0, 0, 0, 256, 256 / sizeof(uint32_t),
+                               1u << 18, true, token};
     const size_t separator = token.find('_');
     if (token.size() < 4 || token[0] != 'P' || separator == std::string::npos)
         throw std::runtime_error("Expected P{0|64|128|192}_{00..63}: " + token);
@@ -51,7 +70,8 @@ Condition parse_condition(const std::string& token) {
         throw std::runtime_error("Phase or chunk index out of range: " + token);
     const unsigned byte_offset = phase + chunk * 256u;
     return {phase, chunk, byte_offset,
-            static_cast<unsigned>(byte_offset / sizeof(uint32_t)), token};
+            static_cast<unsigned>(byte_offset / sizeof(uint32_t)), 0, 0,
+            kAccesses, false, token};
 }
 
 unsigned grid_for(unsigned elements) { return elements / kBlock; }
@@ -99,7 +119,7 @@ int main(int argc, char** argv) {
         HIP(hipEventCreate(&stop));
         std::ofstream times(argv[3]);
         if (!times) throw std::runtime_error("Cannot open timing CSV");
-        times << "condition,phase_bytes,chunk_index,byte_offset,word_offset,device_address,atomic_operations\n";
+        times << "condition,phase_bytes,chunk_index,byte_offset,word_offset,byte_offset_b,word_offset_b,device_address,device_address_b,atomic_operations\n";
         const unsigned flush_blocks = grid_for(kMaxElements);
         const unsigned blocks = grid_for(kAccesses);
         for (const auto& condition : conditions) {
@@ -108,32 +128,49 @@ int main(int argc, char** argv) {
             HIP(hipGetLastError());
             HIP(hipEventRecord(stop, nullptr));
             HIP(hipEventSynchronize(stop));
-            times << "F,0,0,0,0,0," << kMaxElements << '\n';
+            times << "F,0,0,0,0,0,0,0,0," << kMaxElements << '\n';
             times.flush();
 
             const uintptr_t address = base_address + uintptr_t(condition.byte_offset);
             HIP(hipEventRecord(start, nullptr));
-            counter_atomic_address<<<blocks, kBlock>>>(atomic_target, condition.word_offset, kAccesses);
+            if (condition.pair) {
+                counter_atomic_address_pair<<<blocks, kBlock>>>(atomic_target,
+                    condition.word_offset, condition.word_offset_b, condition.accesses);
+            } else {
+                counter_atomic_address<<<grid_for(condition.accesses), kBlock>>>(
+                    atomic_target, condition.word_offset, condition.accesses);
+            }
             HIP(hipGetLastError());
             HIP(hipEventRecord(stop, nullptr));
             HIP(hipEventSynchronize(stop));
             times << condition.token << ',' << condition.phase_bytes << ',' << condition.chunk_index
-                  << ',' << condition.byte_offset << ',' << condition.word_offset << ',' << address
-                  << ',' << kAccesses << '\n';
+                  << ',' << condition.byte_offset << ',' << condition.word_offset
+                  << ',' << condition.byte_offset_b << ',' << condition.word_offset_b << ',' << address
+                  << ',' << (condition.pair ? base_address + uintptr_t(condition.byte_offset_b) : 0)
+                  << ',' << condition.accesses << '\n';
             times.flush();
             if (!times) throw std::runtime_error("Failed writing timing CSV");
         }
 
         std::vector<uint32_t> host(kMaxElements);
         HIP(hipMemcpy(host.data(), atomic_target, kMaxElements * sizeof(uint32_t), hipMemcpyDeviceToHost));
-        std::map<unsigned, unsigned> expected;
-        for (const auto& condition : conditions) ++expected[condition.word_offset];
+        std::map<unsigned, uint64_t> expected;
+        for (const auto& condition : conditions) {
+            if (condition.pair) {
+                expected[condition.word_offset] += condition.accesses / 2;
+                expected[condition.word_offset_b] += condition.accesses / 2;
+            } else {
+                expected[condition.word_offset] += condition.accesses;
+            }
+        }
         uint64_t total = 0;
         for (const uint32_t value : host) total += value;
-        if (total != uint64_t(conditions.size()) * kAccesses)
+        uint64_t expected_total = 0;
+        for (const auto& item : expected) expected_total += item.second;
+        if (total != expected_total)
             throw std::runtime_error("Atomic output total mismatch");
         for (const auto& item : expected) {
-            if (host[item.first] != item.second * kAccesses)
+            if (host[item.first] != item.second)
                 throw std::runtime_error("Per-address atomic output mismatch");
         }
 

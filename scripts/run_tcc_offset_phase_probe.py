@@ -29,6 +29,11 @@ CONDITIONS = [f"P{phase}_{chunk:02d}" for phase in PHASES for chunk in CHUNKS]
 KERNEL_FOR_OP = {
     "F": "counter_scrub",
     "P": "counter_atomic_address",
+    "A": "counter_atomic_address",
+    "B": "counter_atomic_address",
+    "C": "counter_atomic_address",
+    "S": "counter_atomic_address_pair",
+    "D": "counter_atomic_address_pair",
 }
 
 
@@ -158,8 +163,10 @@ def parse_dispatches(folder: Path, requested_conditions: list[str], counters: li
             "phase_bytes": phase_bytes,
             "chunk_index": chunk_index,
             "byte_offset": byte_offset,
+            "byte_offset_b": int(timing.get("byte_offset_b", 0)),
             "word_offset": int(timing["word_offset"]),
             "device_address": int(timing["device_address"]),
+            "device_address_b": int(timing.get("device_address_b", 0)),
             "atomic_operations": int(timing["atomic_operations"]),
             "profiler_dispatch_us": (end_ns - start_ns) / 1000,
             "kernel_name": event["kernel_name"],
@@ -218,8 +225,98 @@ def write_csv(path: Path, rows: list[dict], fieldnames: list[str] | None = None)
         writer.writerows(rows)
 
 
+def normalized(values: list[float]) -> list[float]:
+    total = sum(values)
+    return [value / total for value in values] if total > 0 else [0.0] * len(values)
+
+
+def cosine(left: list[float], right: list[float]) -> float:
+    denominator = math.sqrt(sum(value * value for value in left) *
+                             sum(value * value for value in right))
+    return sum(a * b for a, b in zip(left, right)) / denominator if denominator else 0.0
+
+
+def summarize_pair_check(out: Path, per_run: list[dict], warnings: list[str],
+                         expected_repeats: int) -> None:
+    grouped = {(int(row["repeat"]), row["condition"]): row for row in per_run}
+    pair_rows = []
+    condition_set = {"A", "B", "C", "S", "D"}
+    counter_specs = ("TCC_REQ", "TCC_BUSY")
+    for repeat in range(1, expected_repeats + 1):
+        rows = {condition: grouped.get((repeat, condition)) for condition in condition_set}
+        for pair_name, pair_condition, control_b in (("same_ordinal", "S", "B"),
+                                                      ("different_ordinal", "D", "C")):
+            pair = rows[pair_condition]
+            left = rows["A"]
+            right = rows[control_b]
+            if pair is None or left is None or right is None:
+                pair_rows.append({"repeat": repeat, "pair_type": pair_name,
+                                  "condition": pair_condition, "status": "missing_condition"})
+                continue
+            for counter in counter_specs:
+                vector_key = counter + "_instances"
+                actual = [float(value) for value in pair[vector_key]]
+                left_vector = [float(value) for value in left[vector_key]]
+                right_vector = [float(value) for value in right[vector_key]]
+                expected = [a + b for a, b in zip(left_vector, right_vector)]
+                actual_total = sum(actual)
+                expected_total = sum(expected)
+                expected_ordinals = sorted({int(left[counter + "_dominant_ordinal"]),
+                                            int(right[counter + "_dominant_ordinal"])})
+                mapped_reference = {"A": 26, "B": 26, "C": 17}
+                target_share = (sum(actual[index] for index in expected_ordinals) / actual_total
+                                if actual_total else 0.0)
+                winner = max(range(32), key=lambda index: actual[index])
+                pair_rows.append({
+                    "repeat": repeat, "pair_type": pair_name,
+                    "condition": pair_condition, "counter": counter,
+                    "status": "complete", "expected_ordinals_from_single_controls": ";".join(map(str, expected_ordinals)),
+                    "single_A_ordinal": left[counter + "_dominant_ordinal"],
+                    "single_B_or_C_ordinal": right[counter + "_dominant_ordinal"],
+                    "single_A_matches_previous_map": int(left[counter + "_dominant_ordinal"]) == mapped_reference["A"],
+                    "single_B_or_C_matches_previous_map": int(right[counter + "_dominant_ordinal"]) == mapped_reference[control_b],
+                    "pair_dominant_ordinal": winner,
+                    "pair_dominant_share": actual[winner] / actual_total if actual_total else 0.0,
+                    "pair_share_on_expected_ordinal_set": target_share,
+                    "single_sum_vector_cosine": cosine(normalized(actual), normalized(expected)),
+                    "pair_to_single_sum_total_ratio": actual_total / expected_total if expected_total else 0.0,
+                    "pair_active_instances": sum(value > 0 for value in actual),
+                    "pair_counter_total": actual_total,
+                    "pair_dispatch_us": pair["profiler_dispatch_us"],
+                    "single_A_dispatch_us": left["profiler_dispatch_us"],
+                    "single_B_or_C_dispatch_us": right["profiler_dispatch_us"],
+                    "single_A_winner_stability": left.get(counter + "_winner_stability_within_run"),
+                    "single_B_or_C_winner_stability": right.get(counter + "_winner_stability_within_run"),
+                })
+    write_csv(out / "pair_comparison.csv", pair_rows)
+    lines = [
+        f"Complete profiler executions requested: {expected_repeats}.",
+        "Independent unit: one whole profiler execution; eight dispatches per condition are nested observations.",
+        "A is offset 0; B is offset 8192 (same mapped ordinal as A); C is offset 256 (different mapped ordinal from A).",
+        "S concurrently updates A+B; D concurrently updates A+C. Each pair launch performs 262144 atomics total, split evenly; each single-address control performs 131072 atomics.",
+        "The two mapped ordinals are empirical profiler vector positions, not proven physical TCC identifiers.",
+        "pair_comparison.csv compares each simultaneous pair vector with the sum of its matched single-address vectors.",
+    ]
+    if warnings:
+        lines.append("Profiler permission/context warnings observed:")
+        lines.extend("  " + warning for warning in warnings)
+    for pair_name in ("same_ordinal", "different_ordinal"):
+        for counter in counter_specs:
+            rows = [row for row in pair_rows if row.get("pair_type") == pair_name
+                    and row.get("counter") == counter and row.get("status") == "complete"]
+            if not rows:
+                lines.append(f"{pair_name} {counter}: no complete runs")
+                continue
+            cosine_values = [float(row["single_sum_vector_cosine"]) for row in rows]
+            target_values = [float(row["pair_share_on_expected_ordinal_set"]) for row in rows]
+            ratio_values = [float(row["pair_to_single_sum_total_ratio"]) for row in rows]
+            lines.append(f"{pair_name} {counter}: n_runs={len(rows)} median_vector_cosine={statistics.median(cosine_values):.4f} median_expected_ordinal_share={statistics.median(target_values):.4f} median_pair_to_single_sum_total_ratio={statistics.median(ratio_values):.4f}")
+    (out / "analysis.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def summarize(out: Path, all_rows: list[dict], warnings: list[str],
-              candidate_map: bool = False, expected_repeats: int = 8) -> None:
+              candidate_map: bool = False, pair_check: bool = False,
+              expected_repeats: int = 8) -> None:
     grouped: dict[tuple, list[dict]] = {}
     for row in all_rows:
         key = (row["mode"], row["repeat"], row["condition"])
@@ -273,6 +370,9 @@ def summarize(out: Path, all_rows: list[dict], warnings: list[str],
         {key: value for key, value in row.items() if not isinstance(value, list)}
         for row in per_run])
     write_csv(out / "instance_vectors.csv", vector_rows)
+    if pair_check:
+        summarize_pair_check(out, per_run, warnings, expected_repeats)
+        return
     mapping_rows = []
     for row in per_run:
         counter = ("TCC_BUSY" if candidate_map else
@@ -351,7 +451,7 @@ def summarize(out: Path, all_rows: list[dict], warnings: list[str],
         expected_pairs = sum(len({row["chunk_index"] for row in per_run
                                   if row["mode"] == mode and row["phase_bytes"] == phase})
                              for phase in observed_phases)
-        lines.append(f"cross_process_stability mode={mode} stable_phase_chunk_pairs={stable}/{expected_pairs}")
+        lines.append(f"cross_run_stability mode={mode} stable_phase_chunk_pairs={stable}/{expected_pairs}")
 
     if candidate_map:
         # Treat each complete profiler execution as the independent unit. Select
@@ -441,26 +541,37 @@ def main() -> int:
                         help="rebuild summaries and archive from completed task rows; do not compile or run HIP")
     parser.add_argument("--busy-address-map", action="store_true",
                         help="scan 64 offsets at 256B stride, profile TCC_BUSY per instance, and select stable relative-offset candidates")
+    parser.add_argument("--busy-pair-check", action="store_true",
+                        help="compare concurrent accesses to address pairs with the same or different mapped BUSY ordinal")
     args = parser.parse_args()
     if args.device < 0 or args.repeats < 2 or args.rounds < 1 or args.timeout < 30:
         parser.error("device >= 0, repeats >= 2, rounds >= 1, timeout >= 30 required")
     if os.name != "posix" and not args.plan_only and not args.analyze_only:
         parser.error("Experiment execution requires the Linux ROCm server; --plan-only is platform-independent")
     candidate_map = args.busy_address_map
-    conditions = ([f"P0_{chunk:02d}" for chunk in range(64)]
-                  if candidate_map else CONDITIONS)
+    pair_check = args.busy_pair_check
+    if candidate_map and pair_check:
+        parser.error("--busy-address-map and --busy-pair-check are separate campaigns")
+    conditions = (["A", "B", "C", "S", "D"] if pair_check else
+                  ([f"P0_{chunk:02d}" for chunk in range(64)] if candidate_map else CONDITIONS))
     profile_groups = ([("traffic", ["TCC_READ", "TCC_REQ", "TCC_BUSY"])]
-                      if candidate_map else PROFILE_GROUPS)
+                      if candidate_map or pair_check else PROFILE_GROUPS)
     total_per_profile = len(conditions) * args.rounds
     if args.plan_only:
         print(json.dumps({"device": args.device, "repeats": args.repeats,
+                          "campaign": ("busy_pair_check" if pair_check else
+                                       ("busy_address_map" if candidate_map else "offset_phase_scan")),
                           "rounds": args.rounds, "conditions": conditions,
                           "profile_groups": profile_groups,
                           "profile_executions": args.repeats * len(profile_groups),
                           "measured_dispatches_per_execution": total_per_profile,
                           "total_measured_dispatches_per_group": args.repeats * total_per_profile,
                           "total_measured_dispatches": args.repeats * total_per_profile * len(profile_groups),
-                          "flush_dispatches_per_execution": total_per_profile}, indent=2))
+                          "flush_dispatches_per_execution": total_per_profile,
+                          "pair_address_offsets": ({"A": 0, "B": 8192, "C": 256,
+                                                    "same_ordinal_pair": [0, 8192],
+                                                    "different_ordinal_pair": [0, 256]}
+                                                   if pair_check else None)}, indent=2))
         return 0
 
     out = args.out.resolve()
@@ -494,6 +605,7 @@ def main() -> int:
             config = json.loads((out / "config.json").read_text(encoding="utf-8"))
             summarize(out, all_rows, warnings,
                       candidate_map=config.get("campaign") == "busy_address_map",
+                      pair_check=config.get("campaign") == "busy_pair_check",
                       expected_repeats=int(config.get("repeats", 8)))
             write_json(out / "failed_tasks.json", failed)
             if failed:
@@ -531,13 +643,20 @@ def main() -> int:
               "seed": args.seed, "timeout": args.timeout,
               "source_sha256": {str(path.relative_to(ROOT)): sha256(path) for path in sources},
               "git_commit": git_commit(),
-              "campaign": "busy_address_map" if candidate_map else "offset_phase_scan",
+              "campaign": ("busy_pair_check" if pair_check else
+                           ("busy_address_map" if candidate_map else "offset_phase_scan")),
               "groups": [[name, counters] for name, counters in profile_groups],
               "conditions": conditions,
-              "phases": [0] if candidate_map else list(PHASES),
-              "chunks": list(range(64)) if candidate_map else list(CHUNKS),
+              "phases": [0] if candidate_map or pair_check else list(PHASES),
+              "chunks": list(range(64)) if candidate_map else ([0] if pair_check else list(CHUNKS)),
               "chunk_stride_bytes": 256, "window_bytes": 16 * 1024,
               "operations_per_dispatch": 1 << 18,
+              "pair_probe": ({"address_A_offset": 0, "address_B_offset": 8192,
+                              "address_C_offset": 256,
+                              "single_accesses": 1 << 17,
+                              "pair_accesses_total": 1 << 18,
+                              "mapped_ordinals_from_busy_address_map": {"A": 26, "B": 26, "C": 17}}
+                             if pair_check else None),
               "flush_buffer_bytes": 64 * 1024 * 1024,
               "allocation_bytes": 64 * 1024 * 1024}
     config_path = out / "config.json"
@@ -573,7 +692,7 @@ def main() -> int:
 
         # Require the three target metrics in one profile set. Cache counters are
         # a second, paired profile of the exact same schedule.
-        preflight_conditions = conditions[:4]
+        preflight_conditions = conditions if pair_check else conditions[:4]
         for group, counters in profile_groups:
             preflight_root = out / "preflight" / group
             if (preflight_root / "complete.json").exists():
@@ -626,6 +745,7 @@ def main() -> int:
         warnings = sorted(set(warnings))
         write_csv(out / "all_dispatches.csv", all_rows)
         summarize(out, all_rows, warnings, candidate_map=candidate_map,
+                      pair_check=pair_check,
                       expected_repeats=args.repeats)
         failed = [task["id"] for task in tasks if not (out / task["id"] / "complete.json").exists()]
         write_json(out / "failed_tasks.json", failed)
