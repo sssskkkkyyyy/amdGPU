@@ -273,8 +273,17 @@ def fit_threshold(rows: list[dict], lane: str,
               if values[bit]] for bit in (0, 1)
     }
     center0, center1 = median(run_medians[0]), median(run_medians[1])
-    if center0 is None or center1 is None or center0 == center1:
-        raise ValueError(f"cannot fit {lane}: training class medians are missing or equal")
+    if center0 is None or center1 is None:
+        counts = {bit: sum(bool(values[bit]) for values in by_run.values())
+                  for bit in (0, 1)}
+        raise ValueError(
+            f"cannot fit {lane}: missing training class feature values "
+            f"(runs with bit-0/bit-1 values={counts[0]}/{counts[1]})")
+    if center0 == center1:
+        raise ValueError(
+            f"cannot fit {lane}: training class medians are equal "
+            f"({center0}); runs with bit-0/bit-1 values="
+            f"{len(run_medians[0])}/{len(run_medians[1])}")
     return {
         "lane": lane,
         "vector_slot": LANE_VECTOR_SLOTS[lane],
@@ -657,6 +666,16 @@ def main() -> int:
     write_csv(root / "run_quality.csv", quality)
     all_valid_runs = {item["run_id"] for item in quality if item["timing_valid"]}
     valid_rows = [row for row in rows if row["run_id"] in all_valid_runs]
+    counter_position_run_effects = summarize_counter_position_run_effects(
+        counter_position_rows)
+    counter_position_effects = summarize_counter_position_effects(
+        counter_position_run_effects)
+    per_run_counter_mapping = summarize_per_run_counter_mapping(
+        counter_position_run_effects)
+    write_csv(root / "counter_position_slot_features.csv", counter_position_rows)
+    write_csv(root / "counter_position_run_effects.csv", counter_position_run_effects)
+    write_csv(root / "counter_position_effect_summary.csv", counter_position_effects)
+    write_csv(root / "counter_run_mapping.csv", per_run_counter_mapping)
     try:
         thresholds = {lane: fit_threshold(rows, lane)
                       for lane in ("lane0", "lane1")}
@@ -666,8 +685,24 @@ def main() -> int:
         }
         active_count_thresholds = fit_active_count_thresholds(rows)
     except ValueError as exc:
+        lane_feature_diagnostics = {}
+        for lane in ("lane0", "lane1"):
+            field = f"{lane}_busy_delta_per_s"
+            label = f"{lane}_label"
+            lane_feature_diagnostics[lane] = {
+                str(bit): sum(
+                    row["group"] == "target_train" and row["timing_valid"] and
+                    int(row[label]) == bit and row[field] is not None
+                    for row in rows)
+                for bit in (0, 1)
+            }
         (root / "analysis_failed.json").write_text(
-            json.dumps({"error": str(exc)}, indent=2) + "\n", encoding="utf-8")
+            json.dumps({"error": str(exc),
+                        "training_lane_feature_counts_by_label": lane_feature_diagnostics,
+                        "timing_valid_runs": len(all_valid_runs),
+                        "complete_runs_seen": len(quality),
+                        "per_run_mapping_rows": len(per_run_counter_mapping)},
+                       indent=2) + "\n", encoding="utf-8")
         invalid = [item for item in quality if not item["timing_valid"]]
         report = [
             "# Two-lane TCC_BUSY analysis not valid",
@@ -675,12 +710,33 @@ def main() -> int:
             f"Cannot fit frozen lane thresholds from timing-valid training runs: {exc}",
             f"Timing rule: absolute slot-start drift and slot-end lateness must each be <= {quality[0]['timing_tolerance_us'] if quality else 1000} us.",
             f"Runs passing timing checks: {len(all_valid_runs)}/{len(quality)}.",
-            "BER and throughput are not reported because timing-invalid runs cannot support per-slot labels.",
+            f"Valid target_train slot features by lane and label (0/1): {lane_feature_diagnostics}.",
+            f"Per-run counter mapping rows written: {len(per_run_counter_mapping)}.",
+            "BER and throughput are not reported because fixed-position thresholds could not be fitted.",
+            "Per-counter within-run effect CSVs are written independently of the fixed-position decoder.",
             "",
             "Invalid runs:",
             *[f"- {item['run_id']}: begin drift={item['max_abs_slot_begin_drift_us']:.3f} us, lateness={item['max_slot_lateness_us']:.3f} us"
               for item in invalid],
         ]
+        target_maps = [row for row in per_run_counter_mapping
+                       if row["group"] in ("target_train", "target_test")]
+        if target_maps:
+            shifts: dict[int, int] = {}
+            for row in target_maps:
+                shift = int(row["B_minus_A_mod32"])
+                shifts[shift] = shifts.get(shift, 0) + 1
+            report.extend([
+                "",
+                "## Per-run address response positions",
+                "",
+                f"Per-run mapping rows were computed for {len(target_maps)} target runs even though the fixed-position decoder threshold could not be fitted.",
+                f"A and B peak positions were distinct in {sum(bool(row['A_B_distinct_positions']) for row in target_maps)}/{len(target_maps)} runs.",
+                f"Median A/B peak rates: {median([float(row['A_peak_delta_per_s']) for row in target_maps]) / 1e6:.3f}/{median([float(row['B_peak_delta_per_s']) for row in target_maps]) / 1e6:.3f} M/s.",
+                f"B-position minus A-position modulo 32 counts: {dict(sorted(shifts.items()))}.",
+                f"With both addresses active, the largest response was at one of the two peak positions in {sum(bool(row['both_peak_on_A_or_B']) for row in target_maps)}/{len(target_maps)} target runs.",
+                "These are label-informed within-run summaries and remain exploratory; see counter_run_mapping.csv and the per-counter effect CSVs.",
+            ])
         (root / "analysis.txt").write_text("\n".join(report) + "\n", encoding="utf-8")
         print(f"ANALYSIS_FAILED: {exc}")
         return 1
@@ -724,12 +780,6 @@ def main() -> int:
     run_rows = summarize_runs(valid_rows)
     active_count_runs = summarize_active_count_runs(valid_rows)
     active_count_effects = summarize_active_count_effects(valid_rows)
-    counter_position_run_effects = summarize_counter_position_run_effects(
-        counter_position_rows)
-    counter_position_effects = summarize_counter_position_effects(
-        counter_position_run_effects)
-    per_run_counter_mapping = summarize_per_run_counter_mapping(
-        counter_position_run_effects)
     effects = lane_effects(valid_rows)
     sym_features = symbol_features(valid_rows)
     isolated_rows = [summary for lane in ("lane0", "lane1")
@@ -739,10 +789,6 @@ def main() -> int:
     write_csv(root / "run_summary.csv", run_rows)
     write_csv(root / "activity_count_run_summary.csv", active_count_runs)
     write_csv(root / "activity_count_within_run_effects.csv", active_count_effects)
-    write_csv(root / "counter_position_slot_features.csv", counter_position_rows)
-    write_csv(root / "counter_position_run_effects.csv", counter_position_run_effects)
-    write_csv(root / "counter_position_effect_summary.csv", counter_position_effects)
-    write_csv(root / "counter_run_mapping.csv", per_run_counter_mapping)
     write_csv(root / "isolated_lane_summary.csv", isolated_rows)
     write_csv(root / "symbol_feature_summary.csv", sym_features)
     write_csv(root / "within_run_lane_effects.csv", effects)
