@@ -598,10 +598,14 @@ int main(int argc, char** argv) {
       std::string name = "unknown";
       const bool infer_single_counter =
           (fast_sample || fast_instances) && g_counter_names.size() == 1;
-      const auto counter_id_status = infer_single_counter
-          ? ROCPROFILER_STATUS_SUCCESS
-          : rocprofiler_query_record_counter_id(records[i].id, &counter_id);
-      if (infer_single_counter) name = g_counter_names.begin()->second;
+      rocprofiler_status_t counter_id_status = ROCPROFILER_STATUS_SUCCESS;
+      if (infer_single_counter) {
+        counter_id.handle = g_counter_names.begin()->first;
+        name = g_counter_names.begin()->second;
+      } else {
+        counter_id_status =
+            rocprofiler_query_record_counter_id(records[i].id, &counter_id);
+      }
       if (counter_id_status == ROCPROFILER_STATUS_SUCCESS) {
         if (!infer_single_counter) {
           auto found = g_counter_names.find(counter_id.handle);
@@ -615,10 +619,14 @@ int main(int argc, char** argv) {
           }
         }
       }
-      std::string dimensions = "none";
+      std::string dimensions = fast_instances
+          ? "VECTOR_SLOT=" + std::to_string(i)
+          : "none";
       std::string dimension_query_statuses = "none";
       std::string dimension_zero_probes = "none";
       if (counter_id_status == ROCPROFILER_STATUS_SUCCESS && fast_instances) {
+        dimension_query_statuses = "DIMENSION_INSTANCE:not_enumerated";
+        dimension_zero_probes = "not_queried";
         auto found = g_counter_dimensions.find(counter_id.handle);
         if (found != g_counter_dimensions.end()) {
           for (const auto& dimension : found->second) {
@@ -626,7 +634,7 @@ int main(int argc, char** argv) {
             size_t position = 0;
             const auto query_status = rocprofiler_query_record_dimension_position(
                 records[i].id, dimension.id, &position);
-            dimensions = dimension.name + "=" +
+            dimensions += ";" + dimension.name + "=" +
                 (query_status == ROCPROFILER_STATUS_SUCCESS
                      ? std::to_string(position)
                      : std::string("error"));

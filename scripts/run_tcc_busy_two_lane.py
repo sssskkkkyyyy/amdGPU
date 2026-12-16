@@ -18,7 +18,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TARGET_ORDINALS = {"lane0": 26, "lane1": 17}
+TARGET_VECTOR_SLOTS = {"lane0": 26, "lane1": 17}
 GROUPS = ("target_train", "target_test", "sham")
 SYMBOLS = ("00", "01", "10", "11")
 
@@ -126,15 +126,15 @@ def check_sample_vectors(path: Path) -> tuple[int, int]:
                 continue
             sample = int(row["sample"])
             dimension = row["dimensions"]
-            prefix = "DIMENSION_INSTANCE="
+            prefix = "VECTOR_SLOT="
             if not dimension.startswith(prefix):
                 raise RuntimeError(
-                    f"sample {sample} lacks queried DIMENSION_INSTANCE coordinate: {dimension}")
+                    f"sample {sample} lacks sampler VECTOR_SLOT coordinate: {dimension}")
             try:
-                position = int(dimension[len(prefix):])
+                position = int(dimension[len(prefix):].split(";", 1)[0])
             except ValueError as exc:
                 raise RuntimeError(
-                    f"sample {sample} has invalid instance position: {dimension}") from exc
+                    f"sample {sample} has invalid vector slot: {dimension}") from exc
             by_sample.setdefault(sample, set()).add(position)
     expected = set(range(32))
     invalid = [sample for sample, indices in by_sample.items()
@@ -144,7 +144,7 @@ def check_sample_vectors(path: Path) -> tuple[int, int]:
     if invalid:
         first = invalid[0]
         raise RuntimeError(
-            f"sample {first} has DIMENSION_INSTANCE coordinates "
+            f"sample {first} has VECTOR_SLOT values "
             f"{sorted(by_sample[first])}; expected 0..31")
     return len(by_sample), len(invalid)
 
@@ -243,7 +243,7 @@ def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
             "slots": len(labels),
             "symbol_counts": {symbol: labels.count(symbol) for symbol in SYMBOLS},
             "sample_count": sample_count,
-            "dimension_instance_positions_per_sample": 32,
+            "vector_slots_per_sample": 32,
             "dispatches_per_target_slot": dispatches_per_slot,
             "ops_per_active_lane_per_target_slot": ops_per_lane * dispatches_per_slot,
             "victim_dispatches": sum(int(row["dispatches"]) for row in victim_rows),
@@ -314,10 +314,10 @@ def main() -> int:
     plan = {
         "experiment": out_dir.name,
         "device": args.device,
-        "sensor": "TCC_BUSY samples keyed by queried DIMENSION_INSTANCE positions from a separate ordinary-user process",
+        "sensor": "TCC_BUSY samples keyed by their returned vector slots from a separate ordinary-user process; DIMENSION_INSTANCE is recorded only as a diagnostic",
         "victim": "separate same-UID HIP process issuing a fixed number of the same masked-kernel dispatches per target slot; each active address receives the same fixed atomic operation count",
-        "lane_mapping_hypothesis": TARGET_ORDINALS,
-        "mapping_caveat": "ordinal coordinates came from prior per-kernel profiler records; they are not established physical TCC identifiers",
+        "selected_vector_slots": TARGET_VECTOR_SLOTS,
+        "mapping_caveat": "vector slots are empirical positions in the sampler return array, not established DIMENSION_INSTANCE or physical TCC identifiers",
         "symbol_encoding": {"lane0": "offset 0", "lane1": "offset 256", "symbols": list(SYMBOLS)},
         "per_active_lane_atomic_ops_per_dispatch": args.ops_per_lane_dispatch,
         "target_dispatches_per_slot": args.dispatches_per_slot,

@@ -11,7 +11,7 @@ import statistics
 from pathlib import Path
 
 
-LANE_ORDINALS = {"lane0": 26, "lane1": 17}
+LANE_VECTOR_SLOTS = {"lane0": 26, "lane1": 17}
 
 
 def median(values: list[float]) -> float | None:
@@ -53,26 +53,27 @@ def read_vectors(path: Path) -> tuple[dict[int, list[tuple[int, int, float]]], i
                 continue
             sample = int(row["sample"])
             dimension = row["dimensions"]
-            prefix = "DIMENSION_INSTANCE="
-            if dimension.startswith(prefix):
-                ordinal = int(dimension[len(prefix):])
+            vector_prefix = "VECTOR_SLOT="
+            if dimension.startswith(vector_prefix):
+                vector_slot = int(dimension[len(vector_prefix):].split(";", 1)[0])
             else:
-                # Older fast-instances files stored the returned vector position
-                # without querying its DIMENSION_INSTANCE coordinate.
-                ordinal = int(row["record_index"])
+                # The SDK dimension-position query has returned the same value
+                # for every vector row on this setup; legacy analyses therefore
+                # key by returned-array index, not by that query result.
+                vector_slot = int(row["record_index"])
             value = float(row["value"])
             epoch_ns = int(row["epoch_ns"])
-            samples.setdefault(sample, {})[ordinal] = (epoch_ns, value)
+            samples.setdefault(sample, {})[vector_slot] = (epoch_ns, value)
     indices = {sample: set(values) for sample, values in samples.items()}
     full = set(range(32))
     partial_samples = sum(index_set != full for index_set in indices.values())
-    by_ordinal: dict[int, list[tuple[int, int, float]]] = {
-        ordinal: [] for ordinal in range(32)
+    by_vector_slot: dict[int, list[tuple[int, int, float]]] = {
+        vector_slot: [] for vector_slot in range(32)
     }
     for sample in sorted(samples):
-        for ordinal, (epoch_ns, value) in samples[sample].items():
-            by_ordinal.setdefault(ordinal, []).append((sample, epoch_ns, value))
-    return by_ordinal, partial_samples
+        for vector_slot, (epoch_ns, value) in samples[sample].items():
+            by_vector_slot.setdefault(vector_slot, []).append((sample, epoch_ns, value))
+    return by_vector_slot, partial_samples
 
 
 def slot_rate(records: list[tuple[int, int, float]], lower_ns: int,
@@ -132,9 +133,9 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
             upper_ns = begin_ns + 4 * duration_ns // 5
             lane_features = {}
             lane_intervals = {}
-            for lane, ordinal in LANE_ORDINALS.items():
+            for lane, vector_slot in LANE_VECTOR_SLOTS.items():
                 feature, count, span, resets = slot_rate(
-                    vectors.get(ordinal, []), lower_ns, upper_ns)
+                    vectors.get(vector_slot, []), lower_ns, upper_ns)
                 lane_features[lane] = feature
                 lane_intervals[lane] = count
                 reset_count += resets
@@ -145,8 +146,8 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
                 "symbol": slot["symbol"],
                 "lane0_label": int(slot["symbol"][0]),
                 "lane1_label": int(slot["symbol"][1]),
-                "lane0_ordinal": LANE_ORDINALS["lane0"],
-                "lane1_ordinal": LANE_ORDINALS["lane1"],
+                "lane0_vector_slot": LANE_VECTOR_SLOTS["lane0"],
+                "lane1_vector_slot": LANE_VECTOR_SLOTS["lane1"],
                 "lane0_busy_delta_per_s": lane_features["lane0"],
                 "lane1_busy_delta_per_s": lane_features["lane1"],
                 "lane0_intervals": lane_intervals["lane0"],
@@ -165,8 +166,8 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
             "sample_vectors": len({sample for values in vectors.values()
                                     for sample, _, _ in values}),
             "partial_vectors": partial,
-            "target_ordinals_present": all(
-                bool(vectors.get(LANE_ORDINALS[lane])) for lane in LANE_ORDINALS),
+            "target_vector_slots_present": all(
+                bool(vectors.get(LANE_VECTOR_SLOTS[lane])) for lane in LANE_VECTOR_SLOTS),
             "counter_negative_resets": reset_count,
             "max_abs_slot_begin_drift_us": max_abs_begin_drift_us,
             "max_slot_lateness_us": max_slot_lateness_us,
@@ -203,7 +204,7 @@ def fit_threshold(rows: list[dict], lane: str,
         raise ValueError(f"cannot fit {lane}: training class medians are missing or equal")
     return {
         "lane": lane,
-        "ordinal_coordinate": LANE_ORDINALS[lane],
+        "vector_slot": LANE_VECTOR_SLOTS[lane],
         "train_runs_per_class": {"0": len(run_medians[0]), "1": len(run_medians[1])},
         "run_level_medians": {"0": run_medians[0], "1": run_medians[1]},
         "class_median": {"0": center0, "1": center1},
@@ -414,7 +415,7 @@ def main() -> int:
     lines = [
         "# Two-lane TCC_BUSY feasibility analysis",
         "",
-        "Each lane is decoded from one previously selected sampler record coordinate: lane0=26 (relative offset 0), lane1=17 (relative offset 256 B). These are empirical record ordinals, not verified physical TCC IDs.",
+        "Each lane is decoded from one previously selected sampler vector slot: lane0=26 (relative offset 0), lane1=17 (relative offset 256 B). Vector slots are empirical return-array positions, not verified DIMENSION_INSTANCE positions or physical TCC IDs.",
         "The observer is a separate process and receives no schedule path or symbol labels. The victim uses a separate HIP allocation and sends balanced synthetic 00/01/10/11 symbols.",
         "Thresholds are fitted separately per lane using target_train whole-run class medians only; target_test and sham labels are held out from fitting.",
         "Independent unit: complete run. Slots and counter samples are nested observations.",
@@ -428,7 +429,7 @@ def main() -> int:
     for lane in ("lane0", "lane1"):
         info = thresholds[lane]
         lines.append(
-            f"- {lane} ordinal {info['ordinal_coordinate']}: threshold={info['threshold']:.6f}, active_is_higher={info['active_is_higher']}, training run medians={info['class_median']}.")
+            f"- {lane} vector slot {info['vector_slot']}: threshold={info['threshold']:.6f}, active_is_higher={info['active_is_higher']}, training run medians={info['class_median']}.")
     lines.extend(["", "## Performance by split", "",
                   "target_train is a fit diagnostic because its labels were used to select thresholds; only target_test is held out. sham is a negative control."])
     for group in ("target_train", "target_test", "sham"):
@@ -454,7 +455,7 @@ def main() -> int:
     for lane in ("lane0", "lane1"):
         info = isolated_thresholds[lane]
         lines.append(
-            f"- {lane} (ordinal {info['ordinal_coordinate']}): isolated threshold={info['threshold']:.6f}, active_is_higher={info['active_is_higher']}; training class centers={info['class_median']}.")
+            f"- {lane} (vector slot {info['vector_slot']}): isolated threshold={info['threshold']:.6f}, active_is_higher={info['active_is_higher']}; training class centers={info['class_median']}.")
         for group in ("target_train", "target_test", "sham"):
             subset = [row for row in isolated_rows
                       if row["lane"] == lane and row["group"] == group]
@@ -484,7 +485,7 @@ def main() -> int:
         "A result supports two separately decodable synthetic lanes only if both target_test BERs are clearly below the sham BERs and the two-bit symbol error is low across independent runs. A strong aggregate signal alone is insufficient.",
         "When all held-out run BERs are identical (for example, all zero), a run-bootstrap interval is degenerate; it does not establish a zero population BER.",
         "Sham should be near chance: lane BER about 0.5 and exact two-bit accuracy about 0.25. Strong sham decoding indicates schedule leakage, temporal drift, or analysis error.",
-        "The experiment tests coordinates 26 and 17 from the prior profiler address map. It neither validates all 32 physical TCCs nor proves ordinal-to-TCC identity.",
+        "The experiment tests vector slots 26 and 17 from a prior empirical address map. It neither validates all 32 physical TCCs nor proves vector-slot-to-TCC identity.",
         "The victim and observer share a Unix account, slot boundaries are harness-aligned, and the traffic is synthetic. No real secret is recovered.",
         "",
     ])

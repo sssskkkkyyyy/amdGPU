@@ -8,7 +8,7 @@ There is a narrower positive result: when one address lane is idle, the other la
 
 The first pilot also had timing failures in 5/24 runs, including a target slot delayed by about 757 ms. There was a more basic confound: in a representative run, a one-lane active slot sent about 569 kernel dispatches and 74.6 million atomics for that address, while a two-lane slot sent about 82 dispatches and 10.7 million atomics per address. Thus the two-lane condition had roughly seven times less traffic per address. The first pilot cannot tell us whether the lower counter reading came from TCC semantics or simply the different traffic dose and kernel path.
 
-The sampler's row index was previously mistaken for a TCC coordinate; the follow-up queries `DIMENSION_INSTANCE` for each record. That coordinate remains a profiler dimension position, not proof of a physical TCC identity.
+The 02 sampler fast path emitted `dimensions=none` because its single-counter shortcut did not pass the selected counter ID into the dimension lookup. A prior dataset also showed the SDK dimension-position call returning `0` for every row. The fixed sampler now records `VECTOR_SLOT` (the returned-array position) on every record and retains `DIMENSION_INSTANCE` query output only as a diagnostic. A vector slot is not a physical TCC identity; the campaign checks that all 32 slots are present in every sample.
 
 ## Follow-up design
 
@@ -24,7 +24,7 @@ From the repository root:
 
 ```bash
 git pull --ff-only origin main
-python3 scripts/run_tcc_busy_two_lane.py --build-only --device 0 --out results/tcc_busy_two_lane_buildcheck_02
+python3 scripts/run_tcc_busy_two_lane.py --build-only --device 0 --out results/tcc_busy_two_lane_buildcheck_03
 ```
 
 If the build check prints `BUILD_COMPLETE`, start the campaign:
@@ -35,22 +35,22 @@ nohup python3 -u scripts/run_tcc_busy_two_lane.py \
   --period-us 1000 --ops-per-lane-dispatch 131072 \
   --dispatches-per-slot 400 \
   --max-slot-jitter-us 5000 --seed 20261221 \
-  --out results/tcc_busy_two_lane_02 \
-  > results/tcc_busy_two_lane_02.console.log 2>&1 < /dev/null &
-echo $! > results/tcc_busy_two_lane_02.pid
+  --out results/tcc_busy_two_lane_02_retry1 \
+  > results/tcc_busy_two_lane_02_retry1.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_busy_two_lane_02_retry1.pid
 ```
 
 The scheduled sampling time is about 2.6 minutes, plus process startup and analysis. Check progress and completion with:
 
 ```bash
-tail -n 30 results/tcc_busy_two_lane_02.console.log
-find results/tcc_busy_two_lane_02 -mindepth 2 -maxdepth 2 -name complete.json -type f | wc -l
+tail -n 30 results/tcc_busy_two_lane_02_retry1.console.log
+find results/tcc_busy_two_lane_02_retry1 -mindepth 2 -maxdepth 2 -name complete.json -type f | wc -l
 pgrep -af 'run_tcc_busy_two_lane.py|tcc_device_counter_probe|tcc_busy_two_lane_victim'
-test -f results/tcc_busy_two_lane_02/complete.json && echo EXPERIMENT_COMPLETE
-test -f results/tcc_busy_two_lane_02.tar.gz && echo ARCHIVE_READY
+test -f results/tcc_busy_two_lane_02_retry1/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_busy_two_lane_02_retry1.tar.gz && echo ARCHIVE_READY
 ```
 
-Successful completion should show 24 run-level `complete.json` files, `EXPERIMENT_COMPLETE`, and `ARCHIVE_READY`. Send `results/tcc_busy_two_lane_02.tar.gz`. If it stops early, send that partial archive plus the last 80 lines of the console log and the failed run's `failed.json`, `monitor.log`, and `victim.log`.
+Successful completion should show 24 run-level `complete.json` files, `EXPERIMENT_COMPLETE`, and `ARCHIVE_READY`. Send `results/tcc_busy_two_lane_02_retry1.tar.gz`. If it stops early, send that partial archive plus the last 80 lines of the console log and the failed run's `failed.json`, `monitor.log`, and `victim.log`.
 
 ## How to read the result
 
