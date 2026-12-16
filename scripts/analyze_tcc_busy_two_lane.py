@@ -535,6 +535,149 @@ def summarize_per_run_counter_mapping(run_effects: list[dict]) -> list[dict]:
     return output
 
 
+def evaluate_within_run_scan_decoder(rows: list[dict]) -> list[dict]:
+    """Calibrate a 32-position decoder on even slots and evaluate odd slots."""
+    by_run: dict[tuple[str, str], dict[int, dict]] = {}
+    for row in rows:
+        if not row["timing_valid"]:
+            continue
+        key = (row["run_id"], row["group"])
+        slot = int(row["slot"])
+        item = by_run.setdefault(key, {}).setdefault(slot, {
+            "symbol": row["symbol"],
+            "lane0_label": int(row["lane0_label"]),
+            "lane1_label": int(row["lane1_label"]),
+            "features": {},
+        })
+        if row["busy_delta_per_s"] is not None:
+            item["features"][int(row["counter_position"])] = float(
+                row["busy_delta_per_s"])
+
+    output = []
+    for (run_id, group), slots in sorted(by_run.items()):
+        fitted = {}
+        for lane in ("lane0", "lane1"):
+            label_key = f"{lane}_label"
+            other_key = "lane1_label" if lane == "lane0" else "lane0_label"
+            centers_by_position = []
+            for position in range(32):
+                values = {0: [], 1: []}
+                for slot_index, item in slots.items():
+                    if slot_index % 2 != 0 or item[other_key] != 0:
+                        continue
+                    feature = item["features"].get(position)
+                    if feature is not None:
+                        values[item[label_key]].append(feature)
+                if len(values[0]) >= 2 and len(values[1]) >= 2:
+                    center0 = statistics.median(values[0])
+                    center1 = statistics.median(values[1])
+                    centers_by_position.append((abs(center1 - center0),
+                                                position, center0, center1,
+                                                len(values[0]), len(values[1])))
+            if not centers_by_position:
+                fitted[lane] = None
+                continue
+            _, position, center0, center1, n0, n1 = max(
+                centers_by_position, key=lambda value: (value[0], -value[1]))
+            fitted[lane] = {
+                "position": position,
+                "center0": center0,
+                "center1": center1,
+                "threshold": (center0 + center1) / 2.0,
+                "active_is_higher": center1 > center0,
+                "separation": abs(center1 - center0),
+                "calibration_n0": n0,
+                "calibration_n1": n1,
+            }
+
+        result = {"run_id": run_id, "group": group,
+                  "calibration_slots": sum(slot % 2 == 0 for slot in slots),
+                  "heldout_slots": sum(slot % 2 == 1 for slot in slots)}
+        predictions_by_slot: dict[int, dict[str, int]] = {}
+        for lane in ("lane0", "lane1"):
+            info = fitted[lane]
+            label_key = f"{lane}_label"
+            if info is None:
+                result.update({f"{lane}_position": "",
+                               f"{lane}_separation_per_s": "",
+                               f"{lane}_calibration_n0": 0,
+                               f"{lane}_calibration_n1": 0,
+                               f"{lane}_heldout_BER": "",
+                               f"{lane}_heldout_slots": 0})
+                continue
+            errors = 0
+            count = 0
+            for slot_index, item in slots.items():
+                if slot_index % 2 == 0:
+                    continue
+                feature = item["features"].get(info["position"])
+                if feature is None:
+                    continue
+                prediction = int(feature > info["threshold"] if info[
+                    "active_is_higher"] else feature < info["threshold"])
+                truth = item[label_key]
+                errors += int(prediction != truth)
+                count += 1
+                predictions_by_slot.setdefault(slot_index, {})[lane] = prediction
+            result.update({
+                f"{lane}_position": info["position"],
+                f"{lane}_separation_per_s": info["separation"],
+                f"{lane}_calibration_n0": info["calibration_n0"],
+                f"{lane}_calibration_n1": info["calibration_n1"],
+                f"{lane}_heldout_BER": errors / count if count else "",
+                f"{lane}_heldout_slots": count,
+            })
+        symbol_errors = 0
+        symbol_count = 0
+        for slot_index, predictions in predictions_by_slot.items():
+            if set(predictions) != {"lane0", "lane1"}:
+                continue
+            truth = slots[slot_index]["symbol"]
+            predicted = f"{predictions['lane0']}{predictions['lane1']}"
+            symbol_errors += int(predicted != truth)
+            symbol_count += 1
+        result["heldout_symbol_accuracy"] = (
+            1.0 - symbol_errors / symbol_count if symbol_count else "")
+        result["heldout_symbol_slots"] = symbol_count
+        output.append(result)
+    return output
+
+
+def within_run_scan_report(rows: list[dict]) -> list[str]:
+    lines = [
+        "",
+        "## Within-run all-32-position two-lane scan",
+        "",
+        "Each run selects a counter position and threshold per lane from even-numbered slots, using only calibration slots where the other lane is idle; odd-numbered slots are held out. This is per-allocation supervised calibration, not cross-allocation generalization or a blind attack.",
+    ]
+    for group in ("target_train", "target_test", "sham"):
+        subset = [row for row in rows if row["group"] == group]
+        lane0 = [float(row["lane0_heldout_BER"]) for row in subset
+                 if row["lane0_heldout_BER"] != ""]
+        lane1 = [float(row["lane1_heldout_BER"]) for row in subset
+                 if row["lane1_heldout_BER"] != ""]
+        symbols = [float(row["heldout_symbol_accuracy"]) for row in subset
+                   if row["heldout_symbol_accuracy"] != ""]
+        if not subset:
+            lines.append(f"- {group}: no valid runs")
+            continue
+        ci0 = bootstrap_median_ci(lane0, 20261241 + len(group))
+        ci1 = bootstrap_median_ci(lane1, 20261242 + len(group))
+        cis = bootstrap_median_ci(symbols, 20261243 + len(group))
+        positions0: dict[int, int] = {}
+        positions1: dict[int, int] = {}
+        for row in subset:
+            if row["lane0_position"] != "":
+                position = int(row["lane0_position"])
+                positions0[position] = positions0.get(position, 0) + 1
+            if row["lane1_position"] != "":
+                position = int(row["lane1_position"])
+                positions1[position] = positions1.get(position, 0) + 1
+        lines.append(
+            f"- {group}: runs={len(subset)}, median held-out lane BER={median(lane0)} CI95={ci0} / {median(lane1)} CI95={ci1}; median exact two-bit accuracy={median(symbols)} CI95={cis}; selected positions lane0={dict(sorted(positions0.items()))}, lane1={dict(sorted(positions1.items()))}.")
+    return lines
+
+
 def summarize_runs(rows: list[dict]) -> list[dict]:
     by_run: dict[str, list[dict]] = {}
     for row in rows:
@@ -672,10 +815,12 @@ def main() -> int:
         counter_position_run_effects)
     per_run_counter_mapping = summarize_per_run_counter_mapping(
         counter_position_run_effects)
+    within_run_scan = evaluate_within_run_scan_decoder(counter_position_rows)
     write_csv(root / "counter_position_slot_features.csv", counter_position_rows)
     write_csv(root / "counter_position_run_effects.csv", counter_position_run_effects)
     write_csv(root / "counter_position_effect_summary.csv", counter_position_effects)
     write_csv(root / "counter_run_mapping.csv", per_run_counter_mapping)
+    write_csv(root / "within_run_scan_decoder.csv", within_run_scan)
     try:
         thresholds = {lane: fit_threshold(rows, lane)
                       for lane in ("lane0", "lane1")}
@@ -719,6 +864,7 @@ def main() -> int:
             *[f"- {item['run_id']}: begin drift={item['max_abs_slot_begin_drift_us']:.3f} us, lateness={item['max_slot_lateness_us']:.3f} us"
               for item in invalid],
         ]
+        report.extend(within_run_scan_report(within_run_scan))
         target_maps = [row for row in per_run_counter_mapping
                        if row["group"] in ("target_train", "target_test")]
         if target_maps:
@@ -869,6 +1015,7 @@ def main() -> int:
                         if row["allocation_base"]}
     lines.append(
         f"Victim allocation base was fixed across slots within each run and varied across {len(allocation_bases)} distinct base addresses across complete runs; A/B offsets remained 0/256 B.")
+    lines.extend(within_run_scan_report(within_run_scan))
     target_maps = [row for row in per_run_counter_mapping
                    if row["group"] in ("target_train", "target_test")]
     if target_maps:
