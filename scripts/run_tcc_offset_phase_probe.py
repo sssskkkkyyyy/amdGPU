@@ -239,6 +239,8 @@ def cosine(left: list[float], right: list[float]) -> float:
 def summarize_pair_check(out: Path, per_run: list[dict], warnings: list[str],
                          expected_repeats: int) -> None:
     grouped = {(int(row["repeat"]), row["condition"]): row for row in per_run}
+    complete_repeats = [repeat for repeat in range(1, expected_repeats + 1)
+                        if all((repeat, condition) in grouped for condition in ("A", "B", "C", "S", "D"))]
     pair_rows = []
     condition_set = {"A", "B", "C", "S", "D"}
     counter_specs = ("TCC_REQ", "TCC_BUSY")
@@ -261,23 +263,29 @@ def summarize_pair_check(out: Path, per_run: list[dict], warnings: list[str],
                 expected = [a + b for a, b in zip(left_vector, right_vector)]
                 actual_total = sum(actual)
                 expected_total = sum(expected)
-                expected_ordinals = sorted({int(left[counter + "_dominant_ordinal"]),
-                                            int(right[counter + "_dominant_ordinal"])})
                 mapped_reference = {"A": 26, "B": 26, "C": 17}
-                target_share = (sum(actual[index] for index in expected_ordinals) / actual_total
-                                if actual_total else 0.0)
+                mapped_ordinals = sorted({mapped_reference["A"], mapped_reference[control_b]})
+                control_winners = sorted({int(left[counter + "_dominant_ordinal"]),
+                                          int(right[counter + "_dominant_ordinal"])})
+                mapped_target_share = (sum(actual[index] for index in mapped_ordinals) / actual_total
+                                       if actual_total else 0.0)
+                control_winner_share = (sum(actual[index] for index in control_winners) / actual_total
+                                        if actual_total else 0.0)
                 winner = max(range(32), key=lambda index: actual[index])
                 pair_rows.append({
                     "repeat": repeat, "pair_type": pair_name,
                     "condition": pair_condition, "counter": counter,
-                    "status": "complete", "expected_ordinals_from_single_controls": ";".join(map(str, expected_ordinals)),
+                    "status": "complete",
+                    "mapped_ordinals_from_previous_address_map": ";".join(map(str, mapped_ordinals)),
+                    "single_control_winner_ordinals": ";".join(map(str, control_winners)),
                     "single_A_ordinal": left[counter + "_dominant_ordinal"],
                     "single_B_or_C_ordinal": right[counter + "_dominant_ordinal"],
                     "single_A_matches_previous_map": int(left[counter + "_dominant_ordinal"]) == mapped_reference["A"],
                     "single_B_or_C_matches_previous_map": int(right[counter + "_dominant_ordinal"]) == mapped_reference[control_b],
                     "pair_dominant_ordinal": winner,
                     "pair_dominant_share": actual[winner] / actual_total if actual_total else 0.0,
-                    "pair_share_on_expected_ordinal_set": target_share,
+                    "pair_share_on_previous_map_ordinal_set": mapped_target_share,
+                    "pair_share_on_single_control_winner_set": control_winner_share,
                     "single_sum_vector_cosine": cosine(normalized(actual), normalized(expected)),
                     "pair_to_single_sum_total_ratio": actual_total / expected_total if expected_total else 0.0,
                     "pair_active_instances": sum(value > 0 for value in actual),
@@ -290,11 +298,13 @@ def summarize_pair_check(out: Path, per_run: list[dict], warnings: list[str],
                 })
     write_csv(out / "pair_comparison.csv", pair_rows)
     lines = [
-        f"Complete profiler executions requested: {expected_repeats}.",
+        f"Complete profiler executions found: {len(complete_repeats)}/{expected_repeats}.",
         "Independent unit: one whole profiler execution; eight dispatches per condition are nested observations.",
         "A is offset 0; B is offset 8192 (same mapped ordinal as A); C is offset 256 (different mapped ordinal from A).",
         "S concurrently updates A+B; D concurrently updates A+C. Each pair launch performs 262144 atomics total, split evenly; each single-address control performs 131072 atomics.",
         "The two mapped ordinals are empirical profiler vector positions, not proven physical TCC identifiers.",
+        "pair_comparison.csv reports both the previous full-dose address-map ordinals and the current half-dose single-control winners.",
+        "The current single-address controls use half as many atomics as the previous address map; BUSY winners can differ at this lower dose, so do not use those winners to relabel the pair targets.",
         "pair_comparison.csv compares each simultaneous pair vector with the sum of its matched single-address vectors.",
     ]
     if warnings:
@@ -308,9 +318,24 @@ def summarize_pair_check(out: Path, per_run: list[dict], warnings: list[str],
                 lines.append(f"{pair_name} {counter}: no complete runs")
                 continue
             cosine_values = [float(row["single_sum_vector_cosine"]) for row in rows]
-            target_values = [float(row["pair_share_on_expected_ordinal_set"]) for row in rows]
+            target_values = [float(row["pair_share_on_previous_map_ordinal_set"]) for row in rows]
+            control_values = [float(row["pair_share_on_single_control_winner_set"]) for row in rows]
             ratio_values = [float(row["pair_to_single_sum_total_ratio"]) for row in rows]
-            lines.append(f"{pair_name} {counter}: n_runs={len(rows)} median_vector_cosine={statistics.median(cosine_values):.4f} median_expected_ordinal_share={statistics.median(target_values):.4f} median_pair_to_single_sum_total_ratio={statistics.median(ratio_values):.4f}")
+            lines.append(f"{pair_name} {counter}: n_runs={len(rows)} median_previous_map_target_share={statistics.median(target_values):.4f} median_current_control_winner_share={statistics.median(control_values):.4f} median_vector_cosine_to_single_sum={statistics.median(cosine_values):.4f} median_pair_to_single_sum_total_ratio={statistics.median(ratio_values):.4f}")
+    for counter in counter_specs:
+        for condition, mapped_ordinal in (("A", 26), ("B", 26), ("C", 17)):
+            matched = sum(int(grouped[(repeat, condition)][counter + "_dominant_ordinal"]) == mapped_ordinal
+                          for repeat in range(1, expected_repeats + 1)
+                          if (repeat, condition) in grouped)
+            lines.append(f"single_control_map_match counter={counter} condition={condition} mapped_ordinal={mapped_ordinal} matches={matched}/{expected_repeats}")
+    same_times = {int(row["repeat"]): float(row["profiler_dispatch_us"])
+                  for row in per_run if row["condition"] == "S"}
+    diff_times = {int(row["repeat"]): float(row["profiler_dispatch_us"])
+                  for row in per_run if row["condition"] == "D"}
+    shared_repeats = sorted(set(same_times) & set(diff_times))
+    deltas = [same_times[repeat] - diff_times[repeat] for repeat in shared_repeats]
+    if deltas:
+        lines.append(f"pair_latency_us same_ordinal_median={statistics.median([same_times[r] for r in shared_repeats]):.3f} different_ordinal_median={statistics.median([diff_times[r] for r in shared_repeats]):.3f} paired_delta_median={statistics.median(deltas):.3f} same_slower_runs={sum(delta > 0 for delta in deltas)}/{len(deltas)}")
     (out / "analysis.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
