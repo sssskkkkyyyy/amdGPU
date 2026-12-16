@@ -12,6 +12,7 @@ from pathlib import Path
 
 
 LANE_VECTOR_SLOTS = {"lane0": 26, "lane1": 17}
+PROFILER_PERMISSION_WARNING = "could not be locked for profiling due to lack of permissions"
 
 
 def median(values: list[float]) -> float | None:
@@ -111,6 +112,11 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
             continue
         schedule = read_csv(run_dir / "schedule.csv")
         vectors, partial = read_vectors(run_dir / "samples.csv")
+        monitor_log = run_dir / "monitor.log"
+        profiler_permission_warning = (
+            monitor_log.is_file() and
+            PROFILER_PERMISSION_WARNING in monitor_log.read_text(
+                encoding="utf-8", errors="replace"))
         start_ns = int(float(metadata["start_epoch"]) * 1e9)
         victim_rows = read_csv(run_dir / "victim.csv")
         begin_drifts_us = []
@@ -169,6 +175,7 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
             "target_vector_slots_present": all(
                 bool(vectors.get(LANE_VECTOR_SLOTS[lane])) for lane in LANE_VECTOR_SLOTS),
             "counter_negative_resets": reset_count,
+            "profiler_permission_warning": profiler_permission_warning,
             "max_abs_slot_begin_drift_us": max_abs_begin_drift_us,
             "max_slot_lateness_us": max_slot_lateness_us,
             "timing_tolerance_us": timing_tolerance_us,
@@ -422,6 +429,8 @@ def main() -> int:
         "Each slot feature is the positive TCC_BUSY counter delta per second over the central 60% of the slot, requiring at least two complete sample intervals.",
         f"Timing validity requires absolute slot-start drift and slot-end lateness <= {quality[0]['timing_tolerance_us'] if quality else 1000:.0f} us; runs failing this rule are excluded as a whole.",
         f"Timing-valid runs: {len(all_valid_runs)}/{len(quality)}.",
+        f"Profiler permission warnings: {sum(bool(item['profiler_permission_warning']) for item in quality)}/{len(quality)}.",
+        "A run with a profiler permission warning is not suitable for a conclusive negative claim about hardware PMC visibility or lack of a TCC_BUSY signal.",
         "",
         "## Frozen thresholds",
         "",

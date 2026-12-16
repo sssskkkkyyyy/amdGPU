@@ -16,6 +16,8 @@ This campaign repeats balanced `00`, `01`, `10`, `11` symbols with 100 ms slots 
 
 The three groups remain `target_train`, held-out `target_test`, and `sham`. The monitor remains a separate process and receives no schedule or labels. Runs are rejected if slot-start drift or slot-end lateness exceeds 5 ms; a victim slot that overruns 5 ms stops the run before later labels drift.
 
+Before interpreting a run, inspect `monitor.log` for `could not be locked for profiling due to lack of permissions`. This warning means ROCm cannot lock the PMC and says the counters may be inaccurate. The runner now stops before launching the victim when this warning appears. Ask the server administrator to enable authorized performance-counter profiling; do not repeat a full campaign until the warning is gone.
+
 Primary question: after matching each active address's atomic dose and using one kernel path, do both coordinates decode independently when both lanes carry bits? Secondary question: do isolated-lane results reproduce at the slower symbol rate? This is still a synchronized, same-UID synthetic feasibility test, not a cross-UID attack or secret recovery.
 
 ## Run on fpga05
@@ -24,7 +26,7 @@ From the repository root:
 
 ```bash
 git pull --ff-only origin main
-python3 scripts/run_tcc_busy_two_lane.py --build-only --device 0 --out results/tcc_busy_two_lane_buildcheck_03
+python3 scripts/run_tcc_busy_two_lane.py --build-only --device 0 --out results/tcc_busy_two_lane_buildcheck_04
 ```
 
 If the build check prints `BUILD_COMPLETE`, start the campaign:
@@ -35,22 +37,22 @@ nohup python3 -u scripts/run_tcc_busy_two_lane.py \
   --period-us 1000 --ops-per-lane-dispatch 131072 \
   --dispatches-per-slot 400 \
   --max-slot-jitter-us 5000 --seed 20261221 \
-  --out results/tcc_busy_two_lane_02_retry1 \
-  > results/tcc_busy_two_lane_02_retry1.console.log 2>&1 < /dev/null &
-echo $! > results/tcc_busy_two_lane_02_retry1.pid
+  --out results/tcc_busy_two_lane_02_retry2 \
+  > results/tcc_busy_two_lane_02_retry2.console.log 2>&1 < /dev/null &
+echo $! > results/tcc_busy_two_lane_02_retry2.pid
 ```
 
 The scheduled sampling time is about 2.6 minutes, plus process startup and analysis. Check progress and completion with:
 
 ```bash
-tail -n 30 results/tcc_busy_two_lane_02_retry1.console.log
-find results/tcc_busy_two_lane_02_retry1 -mindepth 2 -maxdepth 2 -name complete.json -type f | wc -l
+tail -n 30 results/tcc_busy_two_lane_02_retry2.console.log
+find results/tcc_busy_two_lane_02_retry2 -mindepth 2 -maxdepth 2 -name complete.json -type f | wc -l
 pgrep -af 'run_tcc_busy_two_lane.py|tcc_device_counter_probe|tcc_busy_two_lane_victim'
-test -f results/tcc_busy_two_lane_02_retry1/complete.json && echo EXPERIMENT_COMPLETE
-test -f results/tcc_busy_two_lane_02_retry1.tar.gz && echo ARCHIVE_READY
+test -f results/tcc_busy_two_lane_02_retry2/complete.json && echo EXPERIMENT_COMPLETE
+test -f results/tcc_busy_two_lane_02_retry2.tar.gz && echo ARCHIVE_READY
 ```
 
-Successful completion should show 24 run-level `complete.json` files, `EXPERIMENT_COMPLETE`, and `ARCHIVE_READY`. Send `results/tcc_busy_two_lane_02_retry1.tar.gz`. If it stops early, send that partial archive plus the last 80 lines of the console log and the failed run's `failed.json`, `monitor.log`, and `victim.log`.
+Successful completion should show 24 run-level `complete.json` files, `EXPERIMENT_COMPLETE`, and `ARCHIVE_READY`. Send `results/tcc_busy_two_lane_02_retry2.tar.gz`. If it stops early, send that partial archive plus the last 80 lines of the console log and the failed run's `failed.json`, `monitor.log`, and `victim.log`.
 
 ## How to read the result
 
