@@ -303,6 +303,42 @@ def summarize_active_count_runs(rows: list[dict]) -> list[dict]:
     return summaries
 
 
+def summarize_active_count_effects(rows: list[dict]) -> list[dict]:
+    """Describe label-conditioned within-run levels; this is not a decoder metric."""
+    by_run: dict[str, list[dict]] = {}
+    for row in rows:
+        by_run.setdefault(row["run_id"], []).append(row)
+    summaries = []
+    for run_id, run_rows in sorted(by_run.items()):
+        values = {
+            count: [float(row["aggregate_busy_delta_per_s"])
+                    for row in run_rows
+                    if row["aggregate_busy_delta_per_s"] is not None and
+                    int(row["symbol"].count("1")) == count]
+            for count in (0, 1, 2)
+        }
+        centers = {count: median(values[count]) for count in (0, 1, 2)}
+        low, middle, high = centers[0], centers[1], centers[2]
+        delta_1_minus_0 = middle - low if low is not None and middle is not None else None
+        delta_2_minus_1 = high - middle if middle is not None and high is not None else None
+        summaries.append({
+            "run_id": run_id,
+            "group": run_rows[0]["group"],
+            "valid_count_0_slots": len(values[0]),
+            "valid_count_1_slots": len(values[1]),
+            "valid_count_2_slots": len(values[2]),
+            "median_count_0": low,
+            "median_count_1": middle,
+            "median_count_2": high,
+            "delta_count_1_minus_0": delta_1_minus_0,
+            "delta_count_2_minus_1": delta_2_minus_1,
+            "strictly_monotonic": (low < middle < high
+                                   if low is not None and middle is not None and high is not None
+                                   else None),
+        })
+    return summaries
+
+
 def summarize_runs(rows: list[dict]) -> list[dict]:
     by_run: dict[str, list[dict]] = {}
     for row in rows:
@@ -500,6 +536,7 @@ def main() -> int:
 
     run_rows = summarize_runs(valid_rows)
     active_count_runs = summarize_active_count_runs(valid_rows)
+    active_count_effects = summarize_active_count_effects(valid_rows)
     effects = lane_effects(valid_rows)
     sym_features = symbol_features(valid_rows)
     isolated_rows = [summary for lane in ("lane0", "lane1")
@@ -508,6 +545,7 @@ def main() -> int:
     write_csv(root / "lane_slot_features.csv", rows)
     write_csv(root / "run_summary.csv", run_rows)
     write_csv(root / "activity_count_run_summary.csv", active_count_runs)
+    write_csv(root / "activity_count_within_run_effects.csv", active_count_effects)
     write_csv(root / "isolated_lane_summary.csv", isolated_rows)
     write_csv(root / "symbol_feature_summary.csv", sym_features)
     write_csv(root / "within_run_lane_effects.csv", effects)
@@ -548,14 +586,31 @@ def main() -> int:
                   "This is a sum across sampler return-array positions; it does not establish that positions are distinct physical TCCs or identify which address lane is active."])
     for group in ("target_train", "target_test", "sham"):
         subset = [row for row in active_count_runs if row["group"] == group]
+        effect_subset = [row for row in active_count_effects
+                         if row["group"] == group and
+                         row["delta_count_1_minus_0"] is not None and
+                         row["delta_count_2_minus_1"] is not None]
         all_group_runs = sum(item["group"] == group for item in quality)
         accuracies = [float(row["accuracy"]) for row in subset if row["accuracy"] is not None]
         balanced = [float(row["balanced_accuracy"]) for row in subset
                     if row["balanced_accuracy"] is not None]
         acc_ci = bootstrap_median_ci(accuracies, 20261226 + len(group))
         ba_ci = bootstrap_median_ci(balanced, 20261227 + len(group))
+        delta_1_0 = [float(row["delta_count_1_minus_0"]) for row in effect_subset]
+        delta_2_1 = [float(row["delta_count_2_minus_1"]) for row in effect_subset]
+        delta_1_0_ci = bootstrap_median_ci(delta_1_0, 20261228 + len(group))
+        delta_2_1_ci = bootstrap_median_ci(delta_2_1, 20261229 + len(group))
+        monotonic = sum(row["strictly_monotonic"] is True for row in effect_subset)
+        delta_1_0_median = median(delta_1_0)
+        delta_2_1_median = median(delta_2_1)
+        delta_1_0_text = (f"{delta_1_0_median / 1e6:.3f}"
+                           if delta_1_0_median is not None else "NA")
+        delta_2_1_text = (f"{delta_2_1_median / 1e6:.3f}"
+                           if delta_2_1_median is not None else "NA")
         lines.append(
             f"- {group}: timing-valid runs={len(subset)}/{all_group_runs}, median run accuracy={median(accuracies)} CI95={acc_ci}, median run balanced accuracy={median(balanced)} CI95={ba_ci}.")
+        lines.append(
+            f"  - Label-aware within-run diagnostic (not a decoder score): strictly increasing class medians in {monotonic}/{len(effect_subset)} runs; median delta 1-minus-0={delta_1_0_text} M/s CI95=[{delta_1_0_ci[0] / 1e6 if delta_1_0_ci[0] is not None else None}, {delta_1_0_ci[1] / 1e6 if delta_1_0_ci[1] is not None else None}], median delta 2-minus-1={delta_2_1_text} M/s CI95=[{delta_2_1_ci[0] / 1e6 if delta_2_1_ci[0] is not None else None}, {delta_2_1_ci[1] / 1e6 if delta_2_1_ci[1] is not None else None}].")
         for item in subset:
             lines.append(
                 f"  - {item['run_id']}: valid slots={item['valid_slots']}, accuracy={item['accuracy']}, balanced accuracy={item['balanced_accuracy']}, recalls(0/1/2)={item['recall_count_0']}/{item['recall_count_1']}/{item['recall_count_2']}")

@@ -24,6 +24,8 @@ The two preselected positions (26 and 17) did not decode their respective bits: 
 
 This aggregate analysis was added after inspecting the dataset, so the target-test split was held out from threshold fitting but not from analysis-design choices. Treat it as a promising exploratory result that needs confirmation on fresh runs with the feature and thresholds frozen in advance. It does not show that the 32 positions are 32 distinct physical TCCs, reveal which lane is active, or demonstrate a four-symbol channel. All 24 runs retained the profiler lock warning; the warning did not prevent collection of readings or this target-versus-sham separation, but the ROCm accuracy caveat remains.
 
+A label-aware diagnostic helps explain the weak global-threshold training run `target_train_r06`: its three within-run medians were still strictly increasing, but all were shifted downward, so fixed absolute thresholds missed much of the one- and two-address traffic. In fact, the 0/1/2 class medians increased within all 16 target runs and in 0/8 sham runs. This is an effect-size diagnostic that uses the known slot labels, not a deployable decoder score. The next confirmation should report both held-out accuracy with fixed training thresholds and within-run shifts, to test whether baseline drift limits cross-run decoding.
+
 To regenerate the expanded offline report after pulling the updated analyzer, run it on the already completed result directory; no GPU experiment needs to be repeated for this re-analysis:
 
 ```bash
