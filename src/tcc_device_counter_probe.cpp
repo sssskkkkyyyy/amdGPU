@@ -375,6 +375,7 @@ int main(int argc, char** argv) {
   double seconds = 16.0;
   int period_us = 100000;
   bool fast_sample = false;
+  bool fast_instances = false;
   std::string counters_csv = "TCC_READ,TCC_REQ,TCC_BUSY";
   std::string output_path;
   std::string ready_path;
@@ -392,6 +393,7 @@ int main(int argc, char** argv) {
     else if (arg == "--period-us" && i + 1 < argc)
       period_us = std::atoi(argv[++i]);
     else if (arg == "--fast-sample") fast_sample = true;
+    else if (arg == "--fast-instances") fast_instances = true;
     else if (arg == "--counters" && i + 1 < argc) counters_csv = argv[++i];
     else if (arg == "--out" && i + 1 < argc) output_path = argv[++i];
     else if (arg == "--ready-file" && i + 1 < argc) ready_path = argv[++i];
@@ -406,7 +408,7 @@ int main(int argc, char** argv) {
                    "usage: %s --device N --seconds S "
                    "(--period-ms MS | --period-us US) --out CSV "
                    "--ready-file PATH --start-file PATH "
-                   "[--counters TCC_A,TCC_B] [--fast-sample] "
+                   "[--counters TCC_A,TCC_B] [--fast-sample|--fast-instances] "
                    "[--local-mode read_t|sham --schedule CSV --work-log CSV "
                    "--working-set-bytes N]\n", argv[0]);
       return 2;
@@ -425,6 +427,14 @@ int main(int argc, char** argv) {
   }
   if (g_requested_counters.empty()) {
     std::fprintf(stderr, "ERROR: --counters must contain at least one name\n");
+    return 2;
+  }
+  if (fast_sample && fast_instances) {
+    std::fprintf(stderr, "ERROR: choose only one fast sampling mode\n");
+    return 2;
+  }
+  if (fast_instances && g_requested_counters.size() != 1) {
+    std::fprintf(stderr, "ERROR: --fast-instances requires exactly one counter\n");
     return 2;
   }
   if (!local_mode.empty() &&
@@ -447,7 +457,8 @@ int main(int argc, char** argv) {
   write_capabilities(meta);
   meta << "device=" << device << "\nperiod_us=" << period_us
        << "\nperiod_ms=" << (static_cast<double>(period_us) / 1000.0)
-       << "\nfast_sample=" << (fast_sample ? 1 : 0) << "\n";
+       << "\nfast_sample=" << (fast_sample ? 1 : 0)
+       << "\nfast_instances=" << (fast_instances ? 1 : 0) << "\n";
   meta << "counters=";
   bool first_counter = true;
   for (const auto& name : g_requested_counters) {
@@ -585,7 +596,8 @@ int main(int argc, char** argv) {
     } else for (size_t i = 0; i < record_count; ++i) {
       rocprofiler_counter_id_t counter_id{};
       std::string name = "unknown";
-      const bool infer_single_counter = fast_sample && g_counter_names.size() == 1;
+      const bool infer_single_counter =
+          (fast_sample || fast_instances) && g_counter_names.size() == 1;
       const auto counter_id_status = infer_single_counter
           ? ROCPROFILER_STATUS_SUCCESS
           : rocprofiler_query_record_counter_id(records[i].id, &counter_id);
@@ -606,7 +618,8 @@ int main(int argc, char** argv) {
       std::string dimensions = "none";
       std::string dimension_query_statuses = "none";
       std::string dimension_zero_probes = "none";
-      if (counter_id_status == ROCPROFILER_STATUS_SUCCESS && !fast_sample) {
+      if (counter_id_status == ROCPROFILER_STATUS_SUCCESS && !fast_sample &&
+          !fast_instances) {
         auto found = g_counter_dimensions.find(counter_id.handle);
         if (found != g_counter_dimensions.end() && !found->second.empty()) {
           dimensions.clear();
@@ -645,14 +658,18 @@ int main(int argc, char** argv) {
           }
         }
       }
+      const std::string dimension_label = fast_instances
+          ? "fast_record_index=" + std::to_string(i)
+          : dimensions;
       output << sample << ',' << epoch_ns << ',' << name << ',' << i << ','
-             << dimensions << ',' << records[i].counter_value << ','
+             << dimension_label << ',' << records[i].counter_value << ','
              << static_cast<unsigned long long>(records[i].id) << ','
              << dimension_query_statuses << ',' << dimension_zero_probes << ','
              << sample_begin_steady_ns << ',' << sample_end_steady_ns
              << ',' << sample_call_ns << ',' << sample_start_interval_ns << '\n';
     }
-    if (!fast_sample || sample % 20 == 19) output.flush();
+    if ((!fast_sample && !fast_instances) || sample % 20 == 19)
+      output.flush();
     ++sample;
     std::this_thread::sleep_for(std::chrono::microseconds(period_us));
   }
