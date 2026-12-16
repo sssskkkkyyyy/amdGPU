@@ -288,9 +288,14 @@ def summarize(out: Path, all_rows: list[dict], warnings: list[str]) -> None:
             if selected:
                 ordinal_key = ordinal_counter + "_dominant_ordinal"
                 share_key = ordinal_counter + "_dominant_share"
-                distinct = len({row[ordinal_key] for row in selected})
-                share = statistics.median(row[share_key] for row in selected)
-                lines.append(f"ordinal_spread mode={mode} counter={ordinal_counter} repeat={repeat} region={prefix} conditions={len(selected)} distinct_winners={distinct} median_dominant_share={share:.6f}")
+                valid_selected = [row for row in selected
+                                  if ordinal_key in row and share_key in row]
+                if valid_selected:
+                    distinct = len({row[ordinal_key] for row in valid_selected})
+                    share = statistics.median(row[share_key] for row in valid_selected)
+                    lines.append(f"ordinal_spread mode={mode} counter={ordinal_counter} repeat={repeat} region={prefix} conditions={len(valid_selected)} distinct_winners={distinct} median_dominant_share={share:.6f}")
+                else:
+                    lines.append(f"ordinal_spread unavailable mode={mode} counter={ordinal_counter} repeat={repeat} region={prefix}: no per-instance vectors were saved")
         for condition in ("I0", "I1", "I31", "L0", "L1", "L31"):
             row = next((item for item in subset if item["condition"] == condition), None)
             if row:
