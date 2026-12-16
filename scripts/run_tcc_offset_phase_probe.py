@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Map MI210 TCC counter ordinals across 16KiB and four 64B address phases."""
+"""Map MI210 TCC counter ordinals across address offsets and phases."""
 
 from __future__ import annotations
 
@@ -95,11 +95,13 @@ def read_environment() -> dict:
     }
 
 
-def make_conditions(rounds: int, seed: int, repeat: int) -> list[str]:
+def make_conditions(rounds: int, seed: int, repeat: int,
+                    conditions: list[str] | None = None) -> list[str]:
+    conditions = CONDITIONS if conditions is None else conditions
     rng = random.Random(seed + repeat * 104729)
     result = []
     for _ in range(rounds):
-        block = list(CONDITIONS)
+        block = list(conditions)
         rng.shuffle(block)
         result.extend(block)
     return result
@@ -206,17 +208,18 @@ def profile(binary: Path, profiler: Path, device: int, conditions: list[str],
     return measured
 
 
-def write_csv(path: Path, rows: list[dict]) -> None:
-    if not rows:
+def write_csv(path: Path, rows: list[dict], fieldnames: list[str] | None = None) -> None:
+    if not rows and fieldnames is None:
         return
-    fields = list(dict.fromkeys(key for row in rows for key in row))
+    fields = fieldnames or list(dict.fromkeys(key for row in rows for key in row))
     with path.open("w", newline="", encoding="utf-8") as stream:
         writer = csv.DictWriter(stream, fieldnames=fields, extrasaction="ignore")
         writer.writeheader()
         writer.writerows(rows)
 
 
-def summarize(out: Path, all_rows: list[dict], warnings: list[str]) -> None:
+def summarize(out: Path, all_rows: list[dict], warnings: list[str],
+              candidate_map: bool = False, expected_repeats: int = 8) -> None:
     grouped: dict[tuple, list[dict]] = {}
     for row in all_rows:
         key = (row["mode"], row["repeat"], row["condition"])
@@ -264,6 +267,7 @@ def summarize(out: Path, all_rows: list[dict], warnings: list[str]) -> None:
             row[counter + "_dominant_ordinal"] = dominant
             row[counter + "_dominant_share"] = vector[dominant] / total if total else 0.0
             row[counter + "_active_instances"] = sum(value > 0 for value in vector)
+            row[counter + "_winner_stability_within_run"] = stability
         per_run.append(row)
     write_csv(out / "run_summary.csv", [
         {key: value for key, value in row.items() if not isinstance(value, list)}
@@ -271,7 +275,8 @@ def summarize(out: Path, all_rows: list[dict], warnings: list[str]) -> None:
     write_csv(out / "instance_vectors.csv", vector_rows)
     mapping_rows = []
     for row in per_run:
-        counter = "TCC_REQ" if row["mode"] == "traffic" else "TCC_HIT"
+        counter = ("TCC_BUSY" if candidate_map else
+                   ("TCC_REQ" if row["mode"] == "traffic" else "TCC_HIT"))
         mapping_rows.append({
             "mode": row["mode"], "repeat": row["repeat"],
             "phase_bytes": row["phase_bytes"], "chunk_index": row["chunk_index"],
@@ -286,11 +291,13 @@ def summarize(out: Path, all_rows: list[dict], warnings: list[str]) -> None:
 
     lines = [
         f"Completed profile samples: {len(all_rows)} measured dispatches.",
-        "Independent unit: a whole profiler execution; four dispatches per address are nested observations.",
-        "traffic and cache are separate profiler executions of the same randomized address schedule.",
+        f"Independent unit: a whole profiler execution; {statistics.median([row['samples'] for row in per_run]) if per_run else 0:g} dispatches per address are nested observations.",
+        ("This campaign profiles TCC_BUSY, TCC_REQ, and TCC_READ together in one traffic group."
+         if candidate_map else "traffic and cache are separate profiler executions of the same randomized address schedule."),
         "Per-instance values are retained by ordinal. The JSON does not give a stable human-readable physical TCC label.",
         "Every measured dispatch follows a separate 64 MiB cache-scrub kernel on a disjoint buffer.",
-        "P{0,64,128,192}_{00..63} scans four 64B phases across 64 chunks separated by 256B (16KiB window).",
+        ("P0_{00..63} scans 64 candidate addresses separated by 256B (16KiB window)."
+         if candidate_map else "P{0,64,128,192}_{00..63} scans four 64B phases across 64 chunks separated by 256B (16KiB window)."),
         "Each address receives 262144 atomicAdd operations per dispatch. Allocation base and device address are recorded.",
         "A dominant ordinal is a result-vector position within one profiler execution, not a proven physical TCC ID.",
         "TCC_BUSY is reported as a raw summed event count. It is not converted to utilization or a fraction of time.",
@@ -300,14 +307,16 @@ def summarize(out: Path, all_rows: list[dict], warnings: list[str]) -> None:
         lines.append("Profiler permission/context warnings observed:")
         lines.extend("  " + warning for warning in warnings)
 
+    observed_phases = sorted({int(row["phase_bytes"]) for row in per_run})
     for mode, repeat in sorted({(r["mode"], r["repeat"]) for r in per_run}):
         subset = [row for row in per_run if row["mode"] == mode and row["repeat"] == repeat]
-        ordinal_counter = "TCC_REQ" if mode == "traffic" else "TCC_HIT"
+        ordinal_counter = ("TCC_BUSY" if candidate_map else
+                           ("TCC_REQ" if mode == "traffic" else "TCC_HIT"))
         ordinal_key = ordinal_counter + "_dominant_ordinal"
         share_key = ordinal_counter + "_dominant_share"
         by_phase = {phase: sorted((row for row in subset if row["phase_bytes"] == phase),
                                   key=lambda row: row["chunk_index"])
-                    for phase in PHASES}
+                    for phase in observed_phases}
         for phase, selected in by_phase.items():
             if selected:
                 distinct = len({row[ordinal_key] for row in selected})
@@ -315,24 +324,104 @@ def summarize(out: Path, all_rows: list[dict], warnings: list[str]) -> None:
                 mapping = ",".join(str(row[ordinal_key]) for row in selected)
                 lines.append(f"phase_map mode={mode} counter={ordinal_counter} repeat={repeat} phase_bytes={phase} chunks={len(selected)} distinct_winners={distinct} median_dominant_share={share:.6f}")
                 lines.append(f"  ordinals_by_chunk={mapping}")
-        base = {row["chunk_index"]: row[ordinal_key] for row in by_phase[0]}
-        for phase in PHASES[1:]:
-            compare = {row["chunk_index"]: row[ordinal_key] for row in by_phase[phase]}
-            shared = sum(base.get(chunk) == compare.get(chunk) for chunk in CHUNKS)
-            lines.append(f"phase_match mode={mode} repeat={repeat} phase={phase}B matches_phase0={shared}/64")
+        if 0 in by_phase:
+            base = {row["chunk_index"]: row[ordinal_key] for row in by_phase[0]}
+            expected_chunks = sorted(base)
+            for phase in observed_phases:
+                if phase == 0:
+                    continue
+                compare = {row["chunk_index"]: row[ordinal_key] for row in by_phase[phase]}
+                shared = sum(base.get(chunk) == compare.get(chunk) for chunk in expected_chunks)
+                lines.append(f"phase_match mode={mode} repeat={repeat} phase={phase}B matches_phase0={shared}/{len(expected_chunks)}")
 
     for mode in sorted({row["mode"] for row in per_run}):
-        ordinal_counter = "TCC_REQ" if mode == "traffic" else "TCC_HIT"
+        ordinal_counter = ("TCC_BUSY" if candidate_map else
+                           ("TCC_REQ" if mode == "traffic" else "TCC_HIT"))
         ordinal_key = ordinal_counter + "_dominant_ordinal"
         stable = 0
-        for phase in PHASES:
-            for chunk in CHUNKS:
+        for phase in observed_phases:
+            chunks = sorted({row["chunk_index"] for row in per_run
+                             if row["mode"] == mode and row["phase_bytes"] == phase})
+            for chunk in chunks:
                 winners = [row[ordinal_key] for row in per_run
                            if row["mode"] == mode and row["phase_bytes"] == phase
                            and row["chunk_index"] == chunk]
-                if len(winners) == 8 and len(set(winners)) == 1:
+                if len(winners) == expected_repeats and len(set(winners)) == 1:
                     stable += 1
-        lines.append(f"cross_process_stability mode={mode} stable_phase_chunk_pairs={stable}/256")
+        expected_pairs = sum(len({row["chunk_index"] for row in per_run
+                                  if row["mode"] == mode and row["phase_bytes"] == phase})
+                             for phase in observed_phases)
+        lines.append(f"cross_process_stability mode={mode} stable_phase_chunk_pairs={stable}/{expected_pairs}")
+
+    if candidate_map:
+        # Treat each complete profiler execution as the independent unit. Select
+        # one relative offset per stable BUSY ordinal; do not call the ordinal a
+        # physical TCC number because ROCprofiler exposes only vector positions.
+        by_offset: dict[tuple[int, int], list[dict]] = {}
+        for row in per_run:
+            if row["mode"] == "traffic":
+                by_offset.setdefault((int(row["phase_bytes"]), int(row["chunk_index"])), []).append(row)
+        candidate_rows = []
+        stable_by_ordinal: dict[int, list[dict]] = {ordinal: [] for ordinal in range(32)}
+        for (phase, chunk), samples in sorted(by_offset.items()):
+            winners = [int(sample["TCC_BUSY_dominant_ordinal"]) for sample in samples]
+            req_winners = [int(sample["TCC_REQ_dominant_ordinal"]) for sample in samples]
+            winner_counts = {ordinal: winners.count(ordinal) for ordinal in set(winners)}
+            stable_ordinal = next(iter(winner_counts)) if (
+                len(samples) == expected_repeats and len(winner_counts) == 1
+                and all(float(sample.get("TCC_BUSY", 0.0)) > 0 for sample in samples)) else None
+            shares = [float(sample.get("TCC_BUSY_dominant_share", 0.0)) for sample in samples]
+            totals = [float(sample.get("TCC_BUSY", 0.0)) for sample in samples]
+            nested_stability = [float(sample.get("TCC_BUSY_winner_stability_within_run", 0.0))
+                                for sample in samples]
+            candidate = {
+                "phase_bytes": phase, "chunk_index": chunk,
+                "byte_offset": phase + chunk * 256,
+                "device_address_by_repeat": ";".join(
+                    f"r{int(sample['repeat']):02d}:0x{int(sample['device_address']):x}"
+                    for sample in sorted(samples, key=lambda item: int(item["repeat"]))),
+                "complete_repeats": len(samples), "expected_repeats": expected_repeats,
+                "winner_ordinals_by_repeat": ";".join(str(value) for value in winners),
+                "REQ_winner_ordinals_by_repeat": ";".join(str(value) for value in req_winners),
+                "BUSY_REQ_winner_matches": sum(busy == req for busy, req in zip(winners, req_winners)),
+                "stable_ordinal_all_repeats": stable_ordinal if stable_ordinal is not None else "",
+                "median_BUSY_share": statistics.median(shares) if shares else 0.0,
+                "min_BUSY_share": min(shares) if shares else 0.0,
+                "median_BUSY_total": statistics.median(totals) if totals else 0.0,
+                "median_REQ_share": statistics.median(
+                    [float(sample.get("TCC_REQ_dominant_share", 0.0)) for sample in samples]) if samples else 0.0,
+                "median_nested_winner_stability": statistics.median(nested_stability) if nested_stability else 0.0,
+            }
+            candidate_rows.append(candidate)
+            if stable_ordinal is not None:
+                stable_by_ordinal[stable_ordinal].append(candidate)
+        write_csv(out / "busy_address_candidates.csv", candidate_rows)
+        selected_rows = []
+        for ordinal, choices in stable_by_ordinal.items():
+            choices.sort(key=lambda item: (-float(item["median_BUSY_share"]),
+                                           -float(item["median_BUSY_total"]),
+                                           int(item["byte_offset"])))
+            if choices:
+                selected = choices[0]
+                selected_rows.append({"instance_ordinal": ordinal,
+                                      "byte_offset": selected["byte_offset"],
+                                      "phase_bytes": selected["phase_bytes"],
+                                      "chunk_index": selected["chunk_index"],
+                                      "device_address_by_repeat": selected["device_address_by_repeat"],
+                                      "winner_repeats": selected["complete_repeats"],
+                                      "median_BUSY_share": selected["median_BUSY_share"],
+                                      "min_BUSY_share": selected["min_BUSY_share"],
+                                      "median_BUSY_total": selected["median_BUSY_total"],
+                                      "median_nested_winner_stability": selected["median_nested_winner_stability"],
+                                      "alternative_stable_offsets": len(choices)})
+        write_csv(out / "busy_address_map.csv", selected_rows, [
+            "instance_ordinal", "byte_offset", "phase_bytes", "chunk_index",
+            "device_address_by_repeat", "winner_repeats", "median_BUSY_share",
+            "min_BUSY_share", "median_BUSY_total", "median_nested_winner_stability",
+            "alternative_stable_offsets"])
+        lines.append(f"TCC_BUSY address-map candidates: stable ordinal coverage={len(selected_rows)}/32 across {expected_repeats} whole profiler executions.")
+        lines.append("busy_address_candidates.csv lists every tested relative offset and compares BUSY winners with REQ winners; busy_address_map.csv selects the strongest stable BUSY offset for each observed ordinal.")
+        lines.append("Offsets are relative to each HIP allocation base. The output-vector ordinal is provisional and is not proof of a physical TCC identity.")
     (out / "analysis.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
@@ -350,20 +439,27 @@ def main() -> int:
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--analyze-only", action="store_true",
                         help="rebuild summaries and archive from completed task rows; do not compile or run HIP")
+    parser.add_argument("--busy-address-map", action="store_true",
+                        help="scan 64 offsets at 256B stride, profile TCC_BUSY per instance, and select stable relative-offset candidates")
     args = parser.parse_args()
     if args.device < 0 or args.repeats < 2 or args.rounds < 1 or args.timeout < 30:
         parser.error("device >= 0, repeats >= 2, rounds >= 1, timeout >= 30 required")
     if os.name != "posix" and not args.plan_only and not args.analyze_only:
         parser.error("Experiment execution requires the Linux ROCm server; --plan-only is platform-independent")
-    total_per_profile = len(CONDITIONS) * args.rounds
+    candidate_map = args.busy_address_map
+    conditions = ([f"P0_{chunk:02d}" for chunk in range(64)]
+                  if candidate_map else CONDITIONS)
+    profile_groups = ([("traffic", ["TCC_READ", "TCC_REQ", "TCC_BUSY"])]
+                      if candidate_map else PROFILE_GROUPS)
+    total_per_profile = len(conditions) * args.rounds
     if args.plan_only:
         print(json.dumps({"device": args.device, "repeats": args.repeats,
-                          "rounds": args.rounds, "conditions": CONDITIONS,
-                          "profile_groups": PROFILE_GROUPS,
-                          "profile_executions": args.repeats * len(PROFILE_GROUPS),
+                          "rounds": args.rounds, "conditions": conditions,
+                          "profile_groups": profile_groups,
+                          "profile_executions": args.repeats * len(profile_groups),
                           "measured_dispatches_per_execution": total_per_profile,
                           "total_measured_dispatches_per_group": args.repeats * total_per_profile,
-                          "total_measured_dispatches": args.repeats * total_per_profile * len(PROFILE_GROUPS),
+                          "total_measured_dispatches": args.repeats * total_per_profile * len(profile_groups),
                           "flush_dispatches_per_execution": total_per_profile}, indent=2))
         return 0
 
@@ -395,7 +491,10 @@ def main() -> int:
                         warnings.append(f"{profile_log.parent.relative_to(out)}: profiler log contains {marker}")
             warnings = sorted(set(warnings))
             write_csv(out / "all_dispatches.csv", all_rows)
-            summarize(out, all_rows, warnings)
+            config = json.loads((out / "config.json").read_text(encoding="utf-8"))
+            summarize(out, all_rows, warnings,
+                      candidate_map=config.get("campaign") == "busy_address_map",
+                      expected_repeats=int(config.get("repeats", 8)))
             write_json(out / "failed_tasks.json", failed)
             if failed:
                 (out / "complete.json").unlink(missing_ok=True)
@@ -432,8 +531,11 @@ def main() -> int:
               "seed": args.seed, "timeout": args.timeout,
               "source_sha256": {str(path.relative_to(ROOT)): sha256(path) for path in sources},
               "git_commit": git_commit(),
-              "groups": [[name, counters] for name, counters in PROFILE_GROUPS],
-              "conditions": CONDITIONS, "phases": list(PHASES), "chunks": list(CHUNKS),
+              "campaign": "busy_address_map" if candidate_map else "offset_phase_scan",
+              "groups": [[name, counters] for name, counters in profile_groups],
+              "conditions": conditions,
+              "phases": [0] if candidate_map else list(PHASES),
+              "chunks": list(range(64)) if candidate_map else list(CHUNKS),
               "chunk_stride_bytes": 256, "window_bytes": 16 * 1024,
               "operations_per_dispatch": 1 << 18,
               "flush_buffer_bytes": 64 * 1024 * 1024,
@@ -451,11 +553,11 @@ def main() -> int:
     all_rows = []
     tasks = []
     for repeat in range(1, args.repeats + 1):
-        conditions = make_conditions(args.rounds, args.seed, repeat)
-        for group, counters in PROFILE_GROUPS:
+        scheduled_conditions = make_conditions(args.rounds, args.seed, repeat, conditions)
+        for group, counters in profile_groups:
             tasks.append({"id": f"{group}_r{repeat:02d}", "repeat": repeat,
                           "mode": group, "counters": counters,
-                          "conditions": conditions})
+                          "conditions": scheduled_conditions})
     write_json(out / "plan.json", [{key: value for key, value in task.items()} for task in tasks])
     status = 1
     try:
@@ -471,8 +573,8 @@ def main() -> int:
 
         # Require the three target metrics in one profile set. Cache counters are
         # a second, paired profile of the exact same schedule.
-        preflight_conditions = ["P0_00", "P64_00", "P128_00", "P192_00"]
-        for group, counters in PROFILE_GROUPS:
+        preflight_conditions = conditions[:4]
+        for group, counters in profile_groups:
             preflight_root = out / "preflight" / group
             if (preflight_root / "complete.json").exists():
                 continue
@@ -485,7 +587,7 @@ def main() -> int:
             except Exception as exc:
                 write_json(out / "preflight_failed.json", {"group": group, "error": str(exc)})
                 raise
-        write_json(out / "preflight_complete.json", {"groups": [name for name, _ in PROFILE_GROUPS]})
+        write_json(out / "preflight_complete.json", {"groups": [name for name, _ in profile_groups]})
 
         for index, task in enumerate(tasks, 1):
             folder = out / task["id"]
@@ -523,14 +625,15 @@ def main() -> int:
                     warnings.append(f"{profile_log.parent.relative_to(out)}: profiler log contains {marker}")
         warnings = sorted(set(warnings))
         write_csv(out / "all_dispatches.csv", all_rows)
-        summarize(out, all_rows, warnings)
+        summarize(out, all_rows, warnings, candidate_map=candidate_map,
+                      expected_repeats=args.repeats)
         failed = [task["id"] for task in tasks if not (out / task["id"] / "complete.json").exists()]
         write_json(out / "failed_tasks.json", failed)
         if not failed:
             write_json(out / "complete.json", {"tasks": len(tasks),
                                                 "repeats": args.repeats,
                                                 "rounds_per_condition": args.rounds,
-                                                "measured_dispatches": args.repeats * total_per_profile * len(PROFILE_GROUPS)})
+                                                "measured_dispatches": args.repeats * total_per_profile * len(profile_groups)})
             status = 0
     except Exception as exc:
         write_json(out / "error.json", {"error": str(exc)})
