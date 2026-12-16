@@ -304,23 +304,28 @@ def main() -> int:
         "completed_runs": len(completed), "git_commit": git_commit(root),
     })
     analyze_log = out_dir / "analysis_runner.log"
-    with analyze_log.open("w", encoding="utf-8") as log:
-        result = subprocess.run(
-            [sys.executable, str(root / "scripts" / "analyze_tcc_blind_pattern.py"), str(out_dir)],
-            cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
-    if result.returncode != 0:
-        print(f"WARNING: analysis failed with exit={result.returncode}; see {analyze_log}",
-              file=sys.stderr, flush=True)
     runtime_log = out_dir / "runtime_analysis_runner.log"
-    with runtime_log.open("w", encoding="utf-8") as log:
-        runtime_result = subprocess.run(
-            [sys.executable, str(root / "scripts" / "analyze_tcc_pattern_runtime.py"),
-             str(out_dir)],
-            cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
-    if runtime_result.returncode != 0:
-        print(f"WARNING: runtime normalization analysis failed with exit="
-              f"{runtime_result.returncode}; see {runtime_log}",
-              file=sys.stderr, flush=True)
+    if "TCC_BUSY" in counter_names:
+        with analyze_log.open("w", encoding="utf-8") as log:
+            result = subprocess.run(
+                [sys.executable, str(root / "scripts" / "analyze_tcc_blind_pattern.py"),
+                 str(out_dir)],
+                cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
+        if result.returncode != 0:
+            print(f"WARNING: analysis failed with exit={result.returncode}; see {analyze_log}",
+                  file=sys.stderr, flush=True)
+        with runtime_log.open("w", encoding="utf-8") as log:
+            runtime_result = subprocess.run(
+                [sys.executable, str(root / "scripts" / "analyze_tcc_pattern_runtime.py"),
+                 str(out_dir)],
+                cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
+        if runtime_result.returncode != 0:
+            print(f"WARNING: runtime normalization analysis failed with exit="
+                  f"{runtime_result.returncode}; see {runtime_log}",
+                  file=sys.stderr, flush=True)
+    else:
+        analyze_log.write_text("Skipped: TCC_BUSY was not requested.\n", encoding="utf-8")
+        runtime_log.write_text("Skipped: TCC_BUSY was not requested.\n", encoding="utf-8")
     multicounter_log = out_dir / "multicounter_analysis_runner.log"
     with multicounter_log.open("w", encoding="utf-8") as log:
         multicounter_result = subprocess.run(
