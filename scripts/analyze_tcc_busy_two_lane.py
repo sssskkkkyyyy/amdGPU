@@ -167,6 +167,7 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict], list[dict]]:
         reset_count = 0
         for index, slot in enumerate(schedule):
             duration_ns = int(float(slot["seconds"]) * 1e9)
+            phase = slot.get("phase", "all")
             begin_ns = start_ns + index * duration_ns
             lower_ns = begin_ns + duration_ns // 5
             upper_ns = begin_ns + 4 * duration_ns // 5
@@ -183,6 +184,7 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict], list[dict]]:
                     "group": metadata["group"],
                     "allocation_base": allocation_base,
                     "slot": index,
+                    "phase": phase,
                     "symbol": slot["symbol"],
                     "lane0_label": int(slot["symbol"][0]),
                     "lane1_label": int(slot["symbol"][1]),
@@ -207,6 +209,7 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict], list[dict]]:
                 "run_id": run_dir.name,
                 "group": metadata["group"],
                 "slot": index,
+                "phase": phase,
                 "symbol": slot["symbol"],
                 "lane0_label": int(slot["symbol"][0]),
                 "lane1_label": int(slot["symbol"][1]),
