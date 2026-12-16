@@ -476,7 +476,7 @@ def main() -> int:
         "",
         "## Rate interpretation",
         "",
-        f"The nominal input rate is {gross_rate:.1f} uncoded bits/s (two bits per {slot_ms:g} ms symbol). This is only the offered rate. The held-out two-lane decoder is at chance in this pilot, so no usable covert-channel goodput is claimed.",
+        f"The nominal input rate is {gross_rate:.1f} uncoded bits/s (two bits per {slot_ms:g} ms symbol). This is only the offered rate; do not treat it as usable goodput unless held-out decoding clearly beats sham.",
         f"Descriptive bit decisions={correct_bits}/{valid_bits}; target_test complete runs={len(test_runs)}. Slots are nested within runs and are not independent samples.",
         "",
         "## Limits and reading the pilot",

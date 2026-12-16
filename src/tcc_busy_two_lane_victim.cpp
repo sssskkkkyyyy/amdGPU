@@ -22,17 +22,12 @@ struct Slot {
   double seconds = 0.0;
 };
 
-__global__ void atomic_one(uint32_t* base, unsigned int word_offset,
-                           unsigned int operations) {
+__global__ void atomic_masked(uint32_t* base, unsigned int lane_mask,
+                              unsigned int ops_per_lane) {
   const unsigned int index = blockIdx.x * blockDim.x + threadIdx.x;
-  if (index < operations) atomicAdd(base + word_offset, 1u);
-}
-
-__global__ void atomic_two_lanes(uint32_t* base, unsigned int operations) {
-  const unsigned int index = blockIdx.x * blockDim.x + threadIdx.x;
-  if (index < operations) {
-    const unsigned int word = (index & 1u) ? kWordOffsetLane1 : kWordOffsetLane0;
-    atomicAdd(base + word, 1u);
+  if (index < ops_per_lane) {
+    if (lane_mask & 1u) atomicAdd(base + kWordOffsetLane0, 1u);
+    if (lane_mask & 2u) atomicAdd(base + kWordOffsetLane1, 1u);
   }
 }
 
@@ -44,12 +39,6 @@ bool hip_ok(hipError_t status, const char* what) {
 
 int64_t epoch_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
-             std::chrono::system_clock::now().time_since_epoch())
-      .count();
-}
-
-double epoch_seconds() {
-  return std::chrono::duration<double>(
              std::chrono::system_clock::now().time_since_epoch())
       .count();
 }
@@ -94,9 +83,9 @@ double wait_for_start_file(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 9) {
+  if (argc != 10) {
     std::fprintf(stderr,
-                 "usage: %s DEVICE target|sham SCHEDULE.csv START_FILE READY_FILE LOG.csv OPS_PER_LANE MAX_LATENESS_US\n",
+                 "usage: %s DEVICE target|sham SCHEDULE.csv START_FILE READY_FILE LOG.csv OPS_PER_LANE MAX_LATENESS_US DISPATCHES_PER_SLOT\n",
                  argv[0]);
     return 2;
   }
@@ -104,6 +93,8 @@ int main(int argc, char** argv) {
   const std::string mode = argv[2];
   const unsigned int ops_per_lane = static_cast<unsigned int>(std::strtoul(argv[7], nullptr, 10));
   const double max_lateness_us = std::strtod(argv[8], nullptr);
+  const unsigned int dispatches_per_slot =
+      static_cast<unsigned int>(std::strtoul(argv[9], nullptr, 10));
   if (device < 0 || (mode != "target" && mode != "sham")) {
     std::fprintf(stderr, "ERROR: invalid device or mode\n");
     return 2;
@@ -115,6 +106,10 @@ int main(int argc, char** argv) {
   if (max_lateness_us <= 0.0 ||
       max_lateness_us > kMaximumAllowedLatenessUs) {
     std::fprintf(stderr, "ERROR: MAX_LATENESS_US must be in (0, 5000]\n");
+    return 2;
+  }
+  if (dispatches_per_slot == 0 || dispatches_per_slot > 10000) {
+    std::fprintf(stderr, "ERROR: DISPATCHES_PER_SLOT must be in 1..10000\n");
     return 2;
   }
 
@@ -138,9 +133,17 @@ int main(int argc, char** argv) {
     return 3;
   }
   std::fprintf(stderr,
-               "mode=%s allocation_base=0x%llx lane0_offset=0 lane1_offset=256 ops_per_lane=%u max_lateness_us=%.3f\n",
+               "mode=%s allocation_base=0x%llx lane0_offset=0 lane1_offset=256 ops_per_lane=%u dispatches_per_slot=%u max_lateness_us=%.3f\n",
                mode.c_str(), static_cast<unsigned long long>(base),
-               ops_per_lane, max_lateness_us);
+               ops_per_lane, dispatches_per_slot, max_lateness_us);
+
+  hipLaunchKernelGGL(atomic_masked, dim3(1), dim3(kThreads), 0, 0,
+                     target, 0u, kThreads);
+  if (!hip_ok(hipGetLastError(), "warmup atomic_masked") ||
+      !hip_ok(hipDeviceSynchronize(), "sync warmup")) {
+    hipFree(target);
+    return 3;
+  }
 
   std::ofstream ready(argv[5]);
   ready << "ready\n";
@@ -168,45 +171,34 @@ int main(int argc, char** argv) {
     const int64_t begin_ns = epoch_ns();
     const bool lane0_active = slot.symbol[0] == '1';
     const bool lane1_active = slot.symbol[1] == '1';
+    const unsigned int lane_mask = (lane0_active ? 1u : 0u) |
+                                   (lane1_active ? 2u : 0u);
     uint64_t dispatches = 0;
     uint64_t lane0_ops = 0;
     uint64_t lane1_ops = 0;
     const auto work_begin = std::chrono::steady_clock::now();
 
-    if (mode == "target" && (lane0_active || lane1_active)) {
-      while (epoch_seconds() < slot_end) {
-        const unsigned int pair_ops = 2u * ops_per_lane;
-        const unsigned int pair_blocks = (pair_ops + kThreads - 1) / kThreads;
-        const unsigned int single_blocks =
+    if (mode == "target") {
+      const auto interval = std::chrono::duration<double>(
+          slot.seconds / dispatches_per_slot);
+      for (unsigned int dispatch = 0; dispatch < dispatches_per_slot;
+           ++dispatch) {
+        wait_until(slot_start +
+                   std::chrono::duration<double>(interval.count() *
+                                                 (dispatch + 0.5))
+                       .count());
+        const unsigned int blocks =
             (ops_per_lane + kThreads - 1) / kThreads;
-        if (lane0_active && lane1_active) {
-          hipLaunchKernelGGL(atomic_two_lanes,
-                             dim3(pair_blocks),
-                             dim3(kThreads), 0, 0, target,
-                             pair_ops);
-          if (!hip_ok(hipGetLastError(), "launch atomic_two_lanes") ||
-              !hip_ok(hipDeviceSynchronize(), "sync atomic_two_lanes")) {
-            hipFree(target);
-            return 5;
-          }
-          lane0_ops += ops_per_lane;
-          lane1_ops += ops_per_lane;
-        } else {
-          const unsigned int word = lane0_active ? kWordOffsetLane0
-                                                  : kWordOffsetLane1;
-          hipLaunchKernelGGL(atomic_one,
-                             dim3(single_blocks),
-                             dim3(kThreads), 0, 0, target, word,
-                             ops_per_lane);
-          if (!hip_ok(hipGetLastError(), "launch atomic_one") ||
-              !hip_ok(hipDeviceSynchronize(), "sync atomic_one")) {
-            hipFree(target);
-            return 5;
-          }
-          if (lane0_active) lane0_ops += ops_per_lane;
-          if (lane1_active) lane1_ops += ops_per_lane;
+        hipLaunchKernelGGL(atomic_masked, dim3(blocks), dim3(kThreads),
+                           0, 0, target, lane_mask, ops_per_lane);
+        if (!hip_ok(hipGetLastError(), "launch atomic_masked") ||
+            !hip_ok(hipDeviceSynchronize(), "sync atomic_masked")) {
+          hipFree(target);
+          return 5;
         }
         ++dispatches;
+        if (lane0_active) lane0_ops += ops_per_lane;
+        if (lane1_active) lane1_ops += ops_per_lane;
       }
     }
     const double work_us = std::chrono::duration<double, std::micro>(

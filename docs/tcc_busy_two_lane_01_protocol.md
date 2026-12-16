@@ -6,13 +6,17 @@ The corrected analysis of `tcc_busy_two_lane_01` does **not** support decoding t
 
 There is a narrower positive result: when one address lane is idle, the other lane's TCC_BUSY feature separated active from idle on all five timing-valid held-out target runs (32 slots per lane/run; 0 observed errors), while sham stayed near chance. This is preliminary: only five independent test runs survived the timing filter, and the all-zero run-bootstrap interval does not establish a zero population BER. The result supports testing a **single isolated lane** and investigating why the two-active-address symbol behaves differently; it does not show two-lane parallel capacity.
 
-The first pilot also had timing failures in 5/24 runs, including a target slot delayed by about 757 ms. The sampler's row index was previously mistaken for a TCC coordinate; the follow-up queries `DIMENSION_INSTANCE` for each record. That coordinate remains a profiler dimension position, not proof of a physical TCC identity.
+The first pilot also had timing failures in 5/24 runs, including a target slot delayed by about 757 ms. There was a more basic confound: in a representative run, a one-lane active slot sent about 569 kernel dispatches and 74.6 million atomics for that address, while a two-lane slot sent about 82 dispatches and 10.7 million atomics per address. Thus the two-lane condition had roughly seven times less traffic per address. The first pilot cannot tell us whether the lower counter reading came from TCC semantics or simply the different traffic dose and kernel path.
+
+The sampler's row index was previously mistaken for a TCC coordinate; the follow-up queries `DIMENSION_INSTANCE` for each record. That coordinate remains a profiler dimension position, not proof of a physical TCC identity.
 
 ## Follow-up design
 
-This campaign repeats balanced `00`, `01`, `10`, `11` symbols with 100 ms slots, a lighter per-dispatch atomic workload, and a 1 ms counter polling interval. It keeps the same three groups: `target_train`, held-out `target_test`, and `sham`. The monitor remains a separate process and receives no schedule or labels. Runs are rejected if slot-start drift or slot-end lateness exceeds 5 ms; a victim slot that overruns 5 ms stops the run before later labels drift.
+This campaign repeats balanced `00`, `01`, `10`, `11` symbols with 100 ms slots and a 1 ms counter polling interval. Every target symbol uses the same masked kernel, the same launch geometry, and exactly 400 dispatches. Each active address receives 131,072 atomics per dispatch, so its per-slot dose is fixed at 52,428,800 atomics whether the other address is active or idle. A target `00` slot launches the same kernel with no atomics; sham sends no GPU traffic. The runner checks the recorded per-slot doses before analysis.
 
-Primary question: do both coordinates decode independently when both lanes carry bits, under longer, more timing-tolerant slots? Secondary question: do isolated-lane results reproduce at the slower symbol rate? This is still a synchronized, same-UID synthetic feasibility test, not a cross-UID attack or secret recovery.
+The three groups remain `target_train`, held-out `target_test`, and `sham`. The monitor remains a separate process and receives no schedule or labels. Runs are rejected if slot-start drift or slot-end lateness exceeds 5 ms; a victim slot that overruns 5 ms stops the run before later labels drift.
+
+Primary question: after matching each active address's atomic dose and using one kernel path, do both coordinates decode independently when both lanes carry bits? Secondary question: do isolated-lane results reproduce at the slower symbol rate? This is still a synchronized, same-UID synthetic feasibility test, not a cross-UID attack or secret recovery.
 
 ## Run on fpga05
 
@@ -28,7 +32,8 @@ If the build check prints `BUILD_COMPLETE`, start the campaign:
 ```bash
 nohup python3 -u scripts/run_tcc_busy_two_lane.py \
   --device 0 --runs-per-group 8 --slots 64 --slot-ms 100 \
-  --period-us 1000 --ops-per-lane-dispatch 8192 \
+  --period-us 1000 --ops-per-lane-dispatch 131072 \
+  --dispatches-per-slot 400 \
   --max-slot-jitter-us 5000 --seed 20261221 \
   --out results/tcc_busy_two_lane_02 \
   > results/tcc_busy_two_lane_02.console.log 2>&1 < /dev/null &
@@ -49,4 +54,4 @@ Successful completion should show 24 run-level `complete.json` files, `EXPERIMEN
 
 ## How to read the result
 
-Treat the complete run as the independent unit; slots and counter samples within a run are repeated observations. Judge the two-lane claim from held-out `target_test` versus `sham`, including lane BER and exact two-bit symbol accuracy. `target_train` is a fit diagnostic, not held-out performance. The nominal offered rate is 20 uncoded bits/s at 100 ms per two-bit symbol; it is not usable goodput unless the held-out decoder beats sham clearly.
+Treat the complete run as the independent unit; slots and counter samples within a run are repeated observations. Judge the two-lane claim from held-out `target_test` versus `sham`, including lane BER and exact two-bit symbol accuracy. `target_train` is a fit diagnostic, not held-out performance. The nominal offered rate is 20 uncoded bits/s at 100 ms per two-bit symbol; it is not usable goodput unless the held-out decoder beats sham clearly. First confirm the dose check passed for all target slots.
