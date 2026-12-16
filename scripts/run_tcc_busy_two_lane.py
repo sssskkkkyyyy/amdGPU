@@ -118,14 +118,22 @@ def make_schedule(path: Path, seed: int, slots: int,
     return labels
 
 
-def check_sample_vectors(path: Path) -> tuple[int, int]:
+def check_sample_vectors(path: Path) -> tuple[int, int, dict[str, int]]:
     by_sample: dict[int, set[int]] = {}
+    id_by_index: dict[int, int] = {}
     with path.open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
             if row["counter"] != "TCC_BUSY":
                 continue
             sample = int(row["sample"])
-            by_sample.setdefault(sample, set()).add(int(row["record_index"]))
+            index = int(row["record_index"])
+            record_id = int(row["record_id"])
+            by_sample.setdefault(sample, set()).add(index)
+            previous_id = id_by_index.setdefault(index, record_id)
+            if previous_id != record_id:
+                raise RuntimeError(
+                    f"sampler record identity changed at vector index {index}: "
+                    f"{previous_id} -> {record_id}")
     expected = set(range(32))
     invalid = [sample for sample, indices in by_sample.items()
                if indices != expected]
@@ -135,7 +143,7 @@ def check_sample_vectors(path: Path) -> tuple[int, int]:
         first = invalid[0]
         raise RuntimeError(
             f"sample {first} has record indices {sorted(by_sample[first])}; expected 0..31")
-    return len(by_sample), len(invalid)
+    return len(by_sample), len(invalid), {str(k): v for k, v in sorted(id_by_index.items())}
 
 
 def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
@@ -187,7 +195,7 @@ def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
             if monitor_code or victim_code:
                 raise RuntimeError(
                     f"sampler_exit={monitor_code}, victim_exit={victim_code}")
-        sample_count, _ = check_sample_vectors(run_dir / "samples.csv")
+        sample_count, _, record_ids = check_sample_vectors(run_dir / "samples.csv")
         with (run_dir / "victim.csv").open(newline="", encoding="utf-8") as stream:
             victim_rows = list(csv.DictReader(stream))
         if len(victim_rows) != len(labels):
@@ -201,6 +209,7 @@ def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
             "symbol_counts": {symbol: labels.count(symbol) for symbol in SYMBOLS},
             "sample_count": sample_count,
             "record_indices_per_sample": 32,
+            "record_id_by_vector_index": record_ids,
             "victim_dispatches": sum(int(row["dispatches"]) for row in victim_rows),
             "victim_lane0_atomic_ops": sum(int(row["lane0_atomic_ops"])
                                              for row in victim_rows),
