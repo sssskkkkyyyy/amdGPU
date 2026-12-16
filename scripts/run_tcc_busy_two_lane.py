@@ -21,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 TARGET_VECTOR_SLOTS = {"lane0": 26, "lane1": 17}
 GROUPS = ("target_train", "target_test", "sham")
 SYMBOLS = ("00", "01", "10", "11")
-PROFILER_PERMISSION_WARNING = "could not be locked for profiling due to lack of permissions"
 
 
 def write_json(path: Path, value: object) -> None:
@@ -190,13 +189,6 @@ def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
                                        stdout=monitor_log,
                                        stderr=subprocess.STDOUT, env=monitor_env)
             wait_ready(monitor_ready, monitor, 120, "device counter sampler")
-            monitor_text = (run_dir / "monitor.log").read_text(
-                encoding="utf-8", errors="replace")
-            if PROFILER_PERMISSION_WARNING in monitor_text:
-                raise RuntimeError(
-                    "ROCm profiler cannot lock the PMC because SYS_PERFMON is "
-                    "unavailable; refusing to run the victim. Ask the server "
-                    "administrator to enable accurate GPU performance-counter profiling.")
             victim = subprocess.Popen(victim_cmd, cwd=run_dir,
                                       stdout=victim_log,
                                       stderr=subprocess.STDOUT)

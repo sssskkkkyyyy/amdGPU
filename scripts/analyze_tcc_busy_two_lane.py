@@ -46,7 +46,9 @@ def write_csv(path: Path, rows: list[dict], fields: tuple[str, ...] | None = Non
         writer.writerows(rows)
 
 
-def read_vectors(path: Path) -> tuple[dict[int, list[tuple[int, int, float]]], int]:
+def read_vectors(path: Path) -> tuple[
+        dict[int, list[tuple[int, int, float]]],
+        list[tuple[int, int, float]], int]:
     samples: dict[int, dict[int, tuple[int, float]]] = {}
     with path.open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
@@ -71,10 +73,18 @@ def read_vectors(path: Path) -> tuple[dict[int, list[tuple[int, int, float]]], i
     by_vector_slot: dict[int, list[tuple[int, int, float]]] = {
         vector_slot: [] for vector_slot in range(32)
     }
+    aggregate_records: list[tuple[int, int, float]] = []
     for sample in sorted(samples):
+        vector_values = samples[sample]
+        if set(vector_values) == full:
+            epochs = {epoch_ns for epoch_ns, _ in vector_values.values()}
+            if len(epochs) == 1:
+                aggregate_records.append((
+                    sample, next(iter(epochs)),
+                    sum(value for _, value in vector_values.values())))
         for vector_slot, (epoch_ns, value) in samples[sample].items():
             by_vector_slot.setdefault(vector_slot, []).append((sample, epoch_ns, value))
-    return by_vector_slot, partial_samples
+    return by_vector_slot, aggregate_records, partial_samples
 
 
 def slot_rate(records: list[tuple[int, int, float]], lower_ns: int,
@@ -111,7 +121,7 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
         if metadata.get("status") != "complete":
             continue
         schedule = read_csv(run_dir / "schedule.csv")
-        vectors, partial = read_vectors(run_dir / "samples.csv")
+        vectors, aggregate_records, partial = read_vectors(run_dir / "samples.csv")
         monitor_log = run_dir / "monitor.log"
         profiler_permission_warning = (
             monitor_log.is_file() and
@@ -145,6 +155,9 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
                 lane_features[lane] = feature
                 lane_intervals[lane] = count
                 reset_count += resets
+            aggregate_feature, aggregate_interval_count, _, aggregate_resets = slot_rate(
+                aggregate_records, lower_ns, upper_ns)
+            reset_count += aggregate_resets
             slots.append({
                 "run_id": run_dir.name,
                 "group": metadata["group"],
@@ -156,14 +169,18 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
                 "lane1_vector_slot": LANE_VECTOR_SLOTS["lane1"],
                 "lane0_busy_delta_per_s": lane_features["lane0"],
                 "lane1_busy_delta_per_s": lane_features["lane1"],
+                "aggregate_busy_delta_per_s": aggregate_feature,
                 "lane0_intervals": lane_intervals["lane0"],
                 "lane1_intervals": lane_intervals["lane1"],
+                "aggregate_intervals": aggregate_interval_count,
                 "lane0_prediction": "",
                 "lane1_prediction": "",
                 "symbol_prediction": "",
                 "lane0_correct": "",
                 "lane1_correct": "",
                 "symbol_correct": "",
+                "active_count_prediction": "",
+                "active_count_correct": "",
                 "timing_valid": timing_valid,
             })
         quality.append({
@@ -171,6 +188,7 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
             "group": metadata["group"],
             "sample_vectors": len({sample for values in vectors.values()
                                     for sample, _, _ in values}),
+            "complete_32_record_samples": len(aggregate_records),
             "partial_vectors": partial,
             "target_vector_slots_present": all(
                 bool(vectors.get(LANE_VECTOR_SLOTS[lane])) for lane in LANE_VECTOR_SLOTS),
@@ -184,6 +202,8 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
                                       for row in slots if row["run_id"] == run_dir.name),
             "valid_lane1_slots": sum(row["lane1_busy_delta_per_s"] is not None
                                       for row in slots if row["run_id"] == run_dir.name),
+            "valid_aggregate_slots": sum(row["aggregate_busy_delta_per_s"] is not None
+                                          for row in slots if row["run_id"] == run_dir.name),
         })
     return slots, quality
 
@@ -220,6 +240,67 @@ def fit_threshold(rows: list[dict], lane: str,
         "fitted_from": "target_train only",
         "other_lane_fixed_zero": other_lane_fixed_zero,
     }
+
+
+def fit_active_count_thresholds(rows: list[dict]) -> dict:
+    """Fit 0/1/2-active-lane thresholds from training whole-run medians only."""
+    by_run: dict[str, dict[int, list[float]]] = {}
+    for row in rows:
+        value = row["aggregate_busy_delta_per_s"]
+        if row["group"] != "target_train" or value is None or not row["timing_valid"]:
+            continue
+        count = int(row["symbol"].count("1"))
+        by_run.setdefault(row["run_id"], {0: [], 1: [], 2: []})[count].append(float(value))
+    run_medians = {
+        count: [statistics.median(values[count]) for values in by_run.values()
+                if values[count]]
+        for count in (0, 1, 2)
+    }
+    centers = {count: median(run_medians[count]) for count in (0, 1, 2)}
+    if any(value is None for value in centers.values()):
+        raise ValueError("cannot fit activity-count thresholds: a training class is missing")
+    if not (centers[0] < centers[1] < centers[2]):
+        raise ValueError(f"activity-count training centers are not increasing: {centers}")
+    return {
+        "class_median": {str(count): centers[count] for count in (0, 1, 2)},
+        "run_level_medians": {str(count): run_medians[count] for count in (0, 1, 2)},
+        "thresholds": [(centers[0] + centers[1]) / 2.0,
+                       (centers[1] + centers[2]) / 2.0],
+        "train_runs_per_class": {str(count): len(run_medians[count])
+                                 for count in (0, 1, 2)},
+        "fitted_from": "target_train only; median within each complete run, then median across runs",
+        "feature": "sum of TCC_BUSY values across 32 complete VECTOR_SLOT records, delta per second",
+    }
+
+
+def summarize_active_count_runs(rows: list[dict]) -> list[dict]:
+    by_run: dict[str, list[dict]] = {}
+    for row in rows:
+        by_run.setdefault(row["run_id"], []).append(row)
+    summaries = []
+    for run_id, run_rows in sorted(by_run.items()):
+        valid = [row for row in run_rows if row["active_count_correct"] != ""]
+        recalls = {}
+        for count in (0, 1, 2):
+            class_rows = [row for row in valid
+                          if int(row["symbol"].count("1")) == count]
+            recalls[str(count)] = (
+                sum(int(row["active_count_correct"]) == 1 for row in class_rows) /
+                len(class_rows) if class_rows else None)
+        present_recalls = [value for value in recalls.values() if value is not None]
+        summaries.append({
+            "run_id": run_id,
+            "group": run_rows[0]["group"],
+            "valid_slots": len(valid),
+            "accuracy": (sum(int(row["active_count_correct"]) == 1 for row in valid) /
+                         len(valid) if valid else None),
+            "balanced_accuracy": (sum(present_recalls) / len(present_recalls)
+                                  if present_recalls else None),
+            "recall_count_0": recalls["0"],
+            "recall_count_1": recalls["1"],
+            "recall_count_2": recalls["2"],
+        })
+    return summaries
 
 
 def summarize_runs(rows: list[dict]) -> list[dict]:
@@ -275,6 +356,9 @@ def symbol_features(rows: list[dict]) -> list[dict]:
             "lane1_feature_median": median([
                 float(row["lane1_busy_delta_per_s"]) for row in subset
                 if row["lane1_busy_delta_per_s"] is not None]),
+            "aggregate_feature_median": median([
+                float(row["aggregate_busy_delta_per_s"]) for row in subset
+                if row["aggregate_busy_delta_per_s"] is not None]),
         })
     return out
 
@@ -357,6 +441,7 @@ def main() -> int:
             lane: fit_threshold(rows, lane, other_lane_fixed_zero=True)
             for lane in ("lane0", "lane1")
         }
+        active_count_thresholds = fit_active_count_thresholds(rows)
     except ValueError as exc:
         (root / "analysis_failed.json").write_text(
             json.dumps({"error": str(exc)}, indent=2) + "\n", encoding="utf-8")
@@ -401,8 +486,20 @@ def main() -> int:
             predicted_symbol = "".join(str(bit) for bit in predictions)
             row["symbol_prediction"] = predicted_symbol
             row["symbol_correct"] = int(predicted_symbol == row["symbol"])
+        aggregate_value = row["aggregate_busy_delta_per_s"]
+        if aggregate_value is None or not row["timing_valid"]:
+            row["active_count_prediction"] = ""
+            row["active_count_correct"] = ""
+        else:
+            lower, upper = active_count_thresholds["thresholds"]
+            value = float(aggregate_value)
+            prediction = 0 if value < lower else 1 if value < upper else 2
+            truth = int(row["symbol"].count("1"))
+            row["active_count_prediction"] = prediction
+            row["active_count_correct"] = int(prediction == truth)
 
     run_rows = summarize_runs(valid_rows)
+    active_count_runs = summarize_active_count_runs(valid_rows)
     effects = lane_effects(valid_rows)
     sym_features = symbol_features(valid_rows)
     isolated_rows = [summary for lane in ("lane0", "lane1")
@@ -410,6 +507,7 @@ def main() -> int:
                          rows, lane, isolated_thresholds[lane])]
     write_csv(root / "lane_slot_features.csv", rows)
     write_csv(root / "run_summary.csv", run_rows)
+    write_csv(root / "activity_count_run_summary.csv", active_count_runs)
     write_csv(root / "isolated_lane_summary.csv", isolated_rows)
     write_csv(root / "symbol_feature_summary.csv", sym_features)
     write_csv(root / "within_run_lane_effects.csv", effects)
@@ -417,6 +515,9 @@ def main() -> int:
         json.dumps(thresholds, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (root / "frozen_isolated_lane_thresholds.json").write_text(
         json.dumps(isolated_thresholds, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8")
+    (root / "frozen_activity_count_thresholds.json").write_text(
+        json.dumps(active_count_thresholds, indent=2, sort_keys=True) + "\n",
         encoding="utf-8")
 
     lines = [
@@ -430,7 +531,7 @@ def main() -> int:
         f"Timing validity requires absolute slot-start drift and slot-end lateness <= {quality[0]['timing_tolerance_us'] if quality else 1000:.0f} us; runs failing this rule are excluded as a whole.",
         f"Timing-valid runs: {len(all_valid_runs)}/{len(quality)}.",
         f"Profiler permission warnings: {sum(bool(item['profiler_permission_warning']) for item in quality)}/{len(quality)}.",
-        "A run with a profiler permission warning is not suitable for a conclusive negative claim about hardware PMC visibility or lack of a TCC_BUSY signal.",
+        "The warning states that the profiler could not obtain the PMC profiling lock with the current permissions and that readings may be inaccurate/system counter collection degraded. It is a measurement caveat: it does not mean no readings were collected and does not by itself invalidate observed effects. Treat results as provisional and weigh target versus sham and repeatability controls.",
         "",
         "## Frozen thresholds",
         "",
@@ -439,6 +540,25 @@ def main() -> int:
         info = thresholds[lane]
         lines.append(
             f"- {lane} vector slot {info['vector_slot']}: threshold={info['threshold']:.6f}, active_is_higher={info['active_is_higher']}, training run medians={info['class_median']}.")
+
+    lines.extend(["", "## Aggregate activity-count decoding", "",
+                  "This exploratory decoder sums all 32 complete TCC_BUSY VECTOR_SLOT records in each sample, then computes the positive interval delta per second over each slot's central 60%. It classifies the number of active synthetic addresses (0, 1, or 2); 01 and 10 intentionally map to the same class.",
+                  "Thresholds use target_train only: first take each class median within each complete run, then the median across training runs. target_test is held out; sham is a negative control.",
+                  f"Training class centers={active_count_thresholds['class_median']}; thresholds={active_count_thresholds['thresholds']}.",
+                  "This is a sum across sampler return-array positions; it does not establish that positions are distinct physical TCCs or identify which address lane is active."])
+    for group in ("target_train", "target_test", "sham"):
+        subset = [row for row in active_count_runs if row["group"] == group]
+        all_group_runs = sum(item["group"] == group for item in quality)
+        accuracies = [float(row["accuracy"]) for row in subset if row["accuracy"] is not None]
+        balanced = [float(row["balanced_accuracy"]) for row in subset
+                    if row["balanced_accuracy"] is not None]
+        acc_ci = bootstrap_median_ci(accuracies, 20261226 + len(group))
+        ba_ci = bootstrap_median_ci(balanced, 20261227 + len(group))
+        lines.append(
+            f"- {group}: timing-valid runs={len(subset)}/{all_group_runs}, median run accuracy={median(accuracies)} CI95={acc_ci}, median run balanced accuracy={median(balanced)} CI95={ba_ci}.")
+        for item in subset:
+            lines.append(
+                f"  - {item['run_id']}: valid slots={item['valid_slots']}, accuracy={item['accuracy']}, balanced accuracy={item['balanced_accuracy']}, recalls(0/1/2)={item['recall_count_0']}/{item['recall_count_1']}/{item['recall_count_2']}")
     lines.extend(["", "## Performance by split", "",
                   "target_train is a fit diagnostic because its labels were used to select thresholds; only target_test is held out. sham is a negative control."])
     for group in ("target_train", "target_test", "sham"):

@@ -16,17 +16,29 @@ This campaign repeats balanced `00`, `01`, `10`, `11` symbols with 100 ms slots 
 
 The three groups remain `target_train`, held-out `target_test`, and `sham`. The monitor remains a separate process and receives no schedule or labels. Runs are rejected if slot-start drift or slot-end lateness exceeds 5 ms; a victim slot that overruns 5 ms stops the run before later labels drift.
 
-Before interpreting a run, inspect `monitor.log` for `could not be locked for profiling due to lack of permissions`. This warning means ROCm cannot lock the PMC and says the counters may be inaccurate. The runner now stops before launching the victim when this warning appears. Ask the server administrator to enable authorized performance-counter profiling; do not repeat a full campaign until the warning is gone.
+Before interpreting a run, inspect `monitor.log` for `could not be locked for profiling due to lack of permissions`. It means the profiler could not obtain the PMC profiling lock with the current permissions; ROCm warns that readings may be inaccurate and system counter collection may be degraded. This is a measurement caveat, not proof that no samples were collected or that all observed effects are invalid. Retain the warning in the run record and interpret results as provisional; compare target conditions with sham and repeatability controls. The runner continues collecting data so permission-limited experiments can still test whether a signal is present.
 
-Primary question: after matching each active address's atomic dose and using one kernel path, do both coordinates decode independently when both lanes carry bits? Secondary question: do isolated-lane results reproduce at the slower symbol rate? This is still a synchronized, same-UID synthetic feasibility test, not a cross-UID attack or secret recovery.
+## Exploratory result from `tcc_busy_two_lane_02_retry1`
 
-## Run on fpga05
+The two preselected positions (26 and 17) did not decode their respective bits: held-out BER remained 0.5, and two-bit symbol accuracy remained 0.25. However, an offline follow-up summed all 32 complete sampler `VECTOR_SLOT` values per sample and fitted two thresholds on training-run medians to classify the number of active addresses (0, 1, or 2). On the eight target-test runs, median run accuracy was 0.983 and median balanced accuracy was 0.979 (run-bootstrap 95% interval 0.948–0.990); sham balanced accuracy was 0.333, the three-class chance baseline. The aggregate distinguishes activity count, while `01` and `10` remain indistinguishable.
 
-From the repository root:
+This aggregate analysis was added after inspecting the dataset, so the target-test split was held out from threshold fitting but not from analysis-design choices. Treat it as a promising exploratory result that needs confirmation on fresh runs with the feature and thresholds frozen in advance. It does not show that the 32 positions are 32 distinct physical TCCs, reveal which lane is active, or demonstrate a four-symbol channel. All 24 runs retained the profiler lock warning; the warning did not prevent collection of readings or this target-versus-sham separation, but the ROCm accuracy caveat remains.
+
+To regenerate the expanded offline report after pulling the updated analyzer, run it on the already completed result directory; no GPU experiment needs to be repeated for this re-analysis:
+
+```bash
+python3 scripts/analyze_tcc_busy_two_lane.py results/tcc_busy_two_lane_02_retry1
+```
+
+The next confirmation should freeze the 32-record aggregate feature before collection and ask whether the 0/1/2 active-address classes reproduce on fresh held-out target runs while sham remains at chance. Separately test whether any individual vector position identifies the lane; the current aggregate cannot distinguish `01` from `10`. This is still a synchronized, same-UID synthetic feasibility test, not a cross-UID attack or secret recovery.
+
+## Fresh confirmation campaign on fpga05
+
+After re-analyzing the existing archive, use the following new output directory for an independent confirmation. From the repository root:
 
 ```bash
 git pull --ff-only origin main
-python3 scripts/run_tcc_busy_two_lane.py --build-only --device 0 --out results/tcc_busy_two_lane_buildcheck_04
+python3 scripts/run_tcc_busy_two_lane.py --build-only --device 0 --out results/tcc_busy_two_lane_buildcheck_05
 ```
 
 If the build check prints `BUILD_COMPLETE`, start the campaign:
@@ -36,7 +48,7 @@ nohup python3 -u scripts/run_tcc_busy_two_lane.py \
   --device 0 --runs-per-group 8 --slots 64 --slot-ms 100 \
   --period-us 1000 --ops-per-lane-dispatch 131072 \
   --dispatches-per-slot 400 \
-  --max-slot-jitter-us 5000 --seed 20261221 \
+  --max-slot-jitter-us 5000 --seed 20261222 \
   --out results/tcc_busy_two_lane_02_retry2 \
   > results/tcc_busy_two_lane_02_retry2.console.log 2>&1 < /dev/null &
 echo $! > results/tcc_busy_two_lane_02_retry2.pid
@@ -52,7 +64,7 @@ test -f results/tcc_busy_two_lane_02_retry2/complete.json && echo EXPERIMENT_COM
 test -f results/tcc_busy_two_lane_02_retry2.tar.gz && echo ARCHIVE_READY
 ```
 
-Successful completion should show 24 run-level `complete.json` files, `EXPERIMENT_COMPLETE`, and `ARCHIVE_READY`. Send `results/tcc_busy_two_lane_02_retry2.tar.gz`. If it stops early, send that partial archive plus the last 80 lines of the console log and the failed run's `failed.json`, `monitor.log`, and `victim.log`.
+Successful completion should show 24 run-level `complete.json` files, `EXPERIMENT_COMPLETE`, and `ARCHIVE_READY`. Send the resulting campaign archive. If it stops early, send that partial archive plus the last 80 lines of the console log and the failed run's `failed.json`, `monitor.log`, and `victim.log`.
 
 ## How to read the result
 
