@@ -26,6 +26,10 @@ This aggregate analysis was added after inspecting the dataset, so the target-te
 
 A label-aware diagnostic helps explain the weak global-threshold training run `target_train_r06`: its three within-run medians were still strictly increasing, but all were shifted downward, so fixed absolute thresholds missed much of the one- and two-address traffic. In fact, the 0/1/2 class medians increased within all 16 target runs and in 0/8 sham runs. This is an effect-size diagnostic that uses the known slot labels, not a deployable decoder score. The next confirmation should report both held-out accuracy with fixed training thresholds and within-run shifts, to test whether baseline drift limits cross-run decoding.
 
+The analyzer now also compares all 32 returned counter positions within each run: `10-00` for address A (offset 0), `01-00` for address B (offset 256 B), and `11-00` for both. This reuses the existing raw samples; no new GPU run is required to obtain the table. The positions with the largest effects in target_train did not show stable increases in target_test. A few target_test positions did increase, but they were not selected in target_train and arose from a 32-position exploratory scan; treat them as candidates, not confirmed TCC responses. The allocation base is fixed within each victim run but changes across runs, which may change address-to-counter placement.
+
+The per-position outputs are `counter_position_run_effects.csv` and `counter_position_effect_summary.csv`; `counter_position_slot_features.csv` retains each slot's value for all 32 positions. Regenerate them by rerunning the analyzer on the existing campaign directory.
+
 To regenerate the expanded offline report after pulling the updated analyzer, run it on the already completed result directory; no GPU experiment needs to be repeated for this re-analysis:
 
 ```bash

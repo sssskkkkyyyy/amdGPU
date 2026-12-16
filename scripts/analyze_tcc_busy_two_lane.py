@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import json
 import random
@@ -12,6 +13,7 @@ from pathlib import Path
 
 
 LANE_VECTOR_SLOTS = {"lane0": 26, "lane1": 17}
+SYMBOLS = ("00", "01", "10", "11")
 PROFILER_PERMISSION_WARNING = "could not be locked for profiling due to lack of permissions"
 
 
@@ -33,6 +35,15 @@ def bootstrap_median_ci(values: list[float], seed: int,
 def read_csv(path: Path) -> list[dict[str, str]]:
     with path.open(newline="", encoding="utf-8") as stream:
         return list(csv.DictReader(stream))
+
+
+def read_allocation_base(path: Path) -> str:
+    if not path.is_file():
+        return ""
+    for token in path.read_text(encoding="utf-8", errors="replace").split():
+        if token.startswith("allocation_base="):
+            return token.split("=", 1)[1]
+    return ""
 
 
 def write_csv(path: Path, rows: list[dict], fields: tuple[str, ...] | None = None) -> None:
@@ -88,14 +99,19 @@ def read_vectors(path: Path) -> tuple[
 
 
 def slot_rate(records: list[tuple[int, int, float]], lower_ns: int,
-              upper_ns: int) -> tuple[float | None, int, float, int]:
+              upper_ns: int, timestamps: list[int] | None = None
+              ) -> tuple[float | None, int, float, int]:
     selected: list[tuple[float, float]] = []
     resets = 0
-    ordered = sorted(records)
-    for previous, current in zip(ordered, ordered[1:]):
+    ordered = records if timestamps is not None else sorted(records)
+    if timestamps is None:
+        timestamps = [record[1] for record in ordered]
+    begin = bisect.bisect_left(timestamps, lower_ns)
+    end = bisect.bisect_right(timestamps, upper_ns)
+    for previous, current in zip(ordered[begin:end], ordered[begin + 1:end]):
         _, previous_ns, previous_value = previous
         _, current_ns, current_value = current
-        if previous_ns < lower_ns or current_ns > upper_ns or current_ns <= previous_ns:
+        if current_ns <= previous_ns:
             continue
         delta = current_value - previous_value
         if delta < 0:
@@ -108,9 +124,10 @@ def slot_rate(records: list[tuple[int, int, float]], lower_ns: int,
     return sum(delta for delta, _ in selected) / observed_seconds, len(selected), observed_seconds, resets
 
 
-def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
+def collect_slots(root: Path) -> tuple[list[dict], list[dict], list[dict]]:
     slots: list[dict] = []
     quality: list[dict] = []
+    counter_position_rows: list[dict] = []
     plan = json.loads((root / "plan.json").read_text(encoding="utf-8"))
     timing_tolerance_us = float(plan.get("max_slot_lateness_us", 1000.0))
     for run_dir in sorted(path for path in root.iterdir() if path.is_dir()):
@@ -122,6 +139,12 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
             continue
         schedule = read_csv(run_dir / "schedule.csv")
         vectors, aggregate_records, partial = read_vectors(run_dir / "samples.csv")
+        allocation_base = read_allocation_base(run_dir / "victim.log")
+        vector_timestamps = {
+            vector_slot: [record[1] for record in records]
+            for vector_slot, records in vectors.items()
+        }
+        aggregate_timestamps = [record[1] for record in aggregate_records]
         monitor_log = run_dir / "monitor.log"
         profiler_permission_warning = (
             monitor_log.is_file() and
@@ -147,16 +170,38 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
             begin_ns = start_ns + index * duration_ns
             lower_ns = begin_ns + duration_ns // 5
             upper_ns = begin_ns + 4 * duration_ns // 5
-            lane_features = {}
-            lane_intervals = {}
-            for lane, vector_slot in LANE_VECTOR_SLOTS.items():
+            vector_features = {}
+            for vector_slot in range(32):
+                records = vectors.get(vector_slot, [])
                 feature, count, span, resets = slot_rate(
-                    vectors.get(vector_slot, []), lower_ns, upper_ns)
-                lane_features[lane] = feature
-                lane_intervals[lane] = count
+                    records, lower_ns, upper_ns,
+                    vector_timestamps.get(vector_slot, []))
+                vector_features[vector_slot] = (feature, count)
                 reset_count += resets
+                counter_position_rows.append({
+                    "run_id": run_dir.name,
+                    "group": metadata["group"],
+                    "allocation_base": allocation_base,
+                    "slot": index,
+                    "symbol": slot["symbol"],
+                    "lane0_label": int(slot["symbol"][0]),
+                    "lane1_label": int(slot["symbol"][1]),
+                    "active_address_count": int(slot["symbol"].count("1")),
+                    "counter_position": vector_slot,
+                    "busy_delta_per_s": feature,
+                    "intervals": count,
+                    "timing_valid": timing_valid,
+                })
+            lane_features = {
+                lane: vector_features[vector_slot][0]
+                for lane, vector_slot in LANE_VECTOR_SLOTS.items()
+            }
+            lane_intervals = {
+                lane: vector_features[vector_slot][1]
+                for lane, vector_slot in LANE_VECTOR_SLOTS.items()
+            }
             aggregate_feature, aggregate_interval_count, _, aggregate_resets = slot_rate(
-                aggregate_records, lower_ns, upper_ns)
+                aggregate_records, lower_ns, upper_ns, aggregate_timestamps)
             reset_count += aggregate_resets
             slots.append({
                 "run_id": run_dir.name,
@@ -186,6 +231,7 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
         quality.append({
             "run_id": run_dir.name,
             "group": metadata["group"],
+            "allocation_base": allocation_base,
             "sample_vectors": len({sample for values in vectors.values()
                                     for sample, _, _ in values}),
             "complete_32_record_samples": len(aggregate_records),
@@ -205,7 +251,7 @@ def collect_slots(root: Path) -> tuple[list[dict], list[dict]]:
             "valid_aggregate_slots": sum(row["aggregate_busy_delta_per_s"] is not None
                                           for row in slots if row["run_id"] == run_dir.name),
         })
-    return slots, quality
+    return slots, quality, counter_position_rows
 
 
 def fit_threshold(rows: list[dict], lane: str,
@@ -339,6 +385,86 @@ def summarize_active_count_effects(rows: list[dict]) -> list[dict]:
     return summaries
 
 
+def summarize_counter_position_run_effects(rows: list[dict]) -> list[dict]:
+    """Compute within-run counter-position contrasts for fixed address stimuli."""
+    by_key: dict[tuple[str, str, int, str], list[float]] = {}
+    allocation_bases: dict[tuple[str, str], str] = {}
+    for row in rows:
+        allocation_bases[(row["run_id"], row["group"])] = row.get("allocation_base", "")
+        if not row["timing_valid"] or row["busy_delta_per_s"] is None:
+            continue
+        key = (row["run_id"], row["group"], int(row["counter_position"]),
+               row["symbol"])
+        by_key.setdefault(key, []).append(float(row["busy_delta_per_s"]))
+
+    run_ids = sorted({(run_id, group) for run_id, group, _, _ in by_key})
+    output = []
+    for run_id, group in run_ids:
+        positions = sorted({position for candidate_run, candidate_group, position, _ in by_key
+                            if candidate_run == run_id and candidate_group == group})
+        for position in positions:
+            centers = {
+                symbol: median(by_key.get((run_id, group, position, symbol), []))
+                for symbol in SYMBOLS
+            }
+            if any(value is None for value in centers.values()):
+                continue
+            output.append({
+                "run_id": run_id,
+                "group": group,
+                "allocation_base": allocation_bases.get((run_id, group), ""),
+                "counter_position": position,
+                "median_00": centers["00"],
+                "median_01": centers["01"],
+                "median_10": centers["10"],
+                "median_11": centers["11"],
+                "valid_00_slots": len(by_key[(run_id, group, position, "00")]),
+                "valid_01_slots": len(by_key[(run_id, group, position, "01")]),
+                "valid_10_slots": len(by_key[(run_id, group, position, "10")]),
+                "valid_11_slots": len(by_key[(run_id, group, position, "11")]),
+                "delta_a_only_10_minus_00": centers["10"] - centers["00"],
+                "delta_b_only_01_minus_00": centers["01"] - centers["00"],
+                "delta_both_11_minus_00": centers["11"] - centers["00"],
+                "interaction_11_minus_10_minus_01_plus_00": (
+                    centers["11"] - centers["10"] - centers["01"] + centers["00"]),
+            })
+    return output
+
+
+def summarize_counter_position_effects(run_effects: list[dict]) -> list[dict]:
+    contrasts = {
+        "A_only_10_minus_00": "delta_a_only_10_minus_00",
+        "B_only_01_minus_00": "delta_b_only_01_minus_00",
+        "both_11_minus_00": "delta_both_11_minus_00",
+        "interaction": "interaction_11_minus_10_minus_01_plus_00",
+    }
+    output = []
+    for group in ("target_train", "target_test", "sham"):
+        for position in range(32):
+            subset = [row for row in run_effects
+                      if row["group"] == group and
+                      int(row["counter_position"]) == position]
+            for contrast, field in contrasts.items():
+                values = [float(row[field]) for row in subset]
+                if not values:
+                    continue
+                ci = bootstrap_median_ci(
+                    values, 20261230 + len(group) + position + len(contrast))
+                output.append({
+                    "group": group,
+                    "counter_position": position,
+                    "contrast": contrast,
+                    "n_runs": len(values),
+                    "median_delta_per_s": median(values),
+                    "ci95_low": ci[0],
+                    "ci95_high": ci[1],
+                    "positive_runs": sum(value > 0 for value in values),
+                    "negative_runs": sum(value < 0 for value in values),
+                    "zero_runs": sum(value == 0 for value in values),
+                })
+    return output
+
+
 def summarize_runs(rows: list[dict]) -> list[dict]:
     by_run: dict[str, list[dict]] = {}
     for row in rows:
@@ -466,7 +592,7 @@ def main() -> int:
     if not root.is_dir():
         parser.error(f"campaign directory does not exist: {root}")
 
-    rows, quality = collect_slots(root)
+    rows, quality, counter_position_rows = collect_slots(root)
     write_csv(root / "run_quality.csv", quality)
     all_valid_runs = {item["run_id"] for item in quality if item["timing_valid"]}
     valid_rows = [row for row in rows if row["run_id"] in all_valid_runs]
@@ -537,6 +663,10 @@ def main() -> int:
     run_rows = summarize_runs(valid_rows)
     active_count_runs = summarize_active_count_runs(valid_rows)
     active_count_effects = summarize_active_count_effects(valid_rows)
+    counter_position_run_effects = summarize_counter_position_run_effects(
+        counter_position_rows)
+    counter_position_effects = summarize_counter_position_effects(
+        counter_position_run_effects)
     effects = lane_effects(valid_rows)
     sym_features = symbol_features(valid_rows)
     isolated_rows = [summary for lane in ("lane0", "lane1")
@@ -546,6 +676,9 @@ def main() -> int:
     write_csv(root / "run_summary.csv", run_rows)
     write_csv(root / "activity_count_run_summary.csv", active_count_runs)
     write_csv(root / "activity_count_within_run_effects.csv", active_count_effects)
+    write_csv(root / "counter_position_slot_features.csv", counter_position_rows)
+    write_csv(root / "counter_position_run_effects.csv", counter_position_run_effects)
+    write_csv(root / "counter_position_effect_summary.csv", counter_position_effects)
     write_csv(root / "isolated_lane_summary.csv", isolated_rows)
     write_csv(root / "symbol_feature_summary.csv", sym_features)
     write_csv(root / "within_run_lane_effects.csv", effects)
@@ -614,6 +747,41 @@ def main() -> int:
         for item in subset:
             lines.append(
                 f"  - {item['run_id']}: valid slots={item['valid_slots']}, accuracy={item['accuracy']}, balanced accuracy={item['balanced_accuracy']}, recalls(0/1/2)={item['recall_count_0']}/{item['recall_count_1']}/{item['recall_count_2']}")
+
+    lines.extend(["", "## Per-counter fixed-address response", "",
+                  "For each returned counter position and complete run, this analysis compares within-run median rates for 00 (idle), 10 (address A only; offset 0), 01 (address B only; offset 256 B), and 11 (both addresses). Contrasts are A-only=10-00, B-only=01-00, both=11-00, and interaction=11-10-01+00. A positive delta means this counter position increased under that access condition.",
+                  "Rows are paired within complete runs; run is the independent unit. Positions are treated as TCC indices for the current working hypothesis. The all-position screen is exploratory; the target_train ranking is then checked on the same positions in target_test and sham."])
+    effect_lookup = {
+        (row["group"], int(row["counter_position"]), row["contrast"]): row
+        for row in counter_position_effects
+    }
+    allocation_bases = {row["allocation_base"] for row in counter_position_run_effects
+                        if row["allocation_base"]}
+    lines.append(
+        f"Victim allocation base was fixed across slots within each run and varied across {len(allocation_bases)} distinct base addresses across complete runs; A/B offsets remained 0/256 B.")
+    for contrast, description in (("A_only_10_minus_00", "A only (10-00)"),
+                                  ("B_only_01_minus_00", "B only (01-00)")):
+        train_rows = [row for row in counter_position_effects
+                      if row["group"] == "target_train" and
+                      row["contrast"] == contrast]
+        selected = sorted(train_rows,
+                          key=lambda row: float(row["median_delta_per_s"]),
+                          reverse=True)[:5]
+        lines.append(f"- Top training positions for {description}; evaluation remains at those same positions:")
+        for train_row in selected:
+            position = int(train_row["counter_position"])
+            pieces = [f"position {position}: train={float(train_row['median_delta_per_s']) / 1e6:.3f} M/s"]
+            for group in ("target_test", "sham"):
+                other = effect_lookup.get((group, position, contrast))
+                if other is None:
+                    pieces.append(f"{group}=no valid runs")
+                else:
+                    ci_text = (f"[{float(other['ci95_low']) / 1e6:.3f}, "
+                               f"{float(other['ci95_high']) / 1e6:.3f}] M/s")
+                    pieces.append(
+                        f"{group}={float(other['median_delta_per_s']) / 1e6:.3f} M/s "
+                        f"CI95={ci_text}, positive={other['positive_runs']}/{other['n_runs']}")
+            lines.append("  - " + "; ".join(pieces))
     lines.extend(["", "## Performance by split", "",
                   "target_train is a fit diagnostic because its labels were used to select thresholds; only target_test is held out. sham is a negative control."])
     for group in ("target_train", "target_test", "sham"):
