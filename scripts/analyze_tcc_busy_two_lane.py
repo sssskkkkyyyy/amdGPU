@@ -465,6 +465,67 @@ def summarize_counter_position_effects(run_effects: list[dict]) -> list[dict]:
     return output
 
 
+def summarize_per_run_counter_mapping(run_effects: list[dict]) -> list[dict]:
+    """Expose the dominant returned-vector position separately for each allocation."""
+    by_run: dict[tuple[str, str], dict[int, dict]] = {}
+    for row in run_effects:
+        by_run.setdefault((row["run_id"], row["group"]), {})[
+            int(row["counter_position"])] = row
+
+    output = []
+    for (run_id, group), positions in sorted(by_run.items()):
+        if not positions:
+            continue
+
+        def top_two(field: str) -> tuple[dict, dict | None]:
+            ranked = sorted(positions.values(),
+                            key=lambda row: float(row[field]), reverse=True)
+            return ranked[0], ranked[1] if len(ranked) > 1 else None
+
+        a_top, a_second = top_two("delta_a_only_10_minus_00")
+        b_top, b_second = top_two("delta_b_only_01_minus_00")
+        both_top, _ = top_two("delta_both_11_minus_00")
+        a_pos = int(a_top["counter_position"])
+        b_pos = int(b_top["counter_position"])
+        a_row = positions[a_pos]
+        b_row = positions[b_pos]
+        output.append({
+            "run_id": run_id,
+            "group": group,
+            "allocation_base": a_top.get("allocation_base", ""),
+            "A_peak_position": a_pos,
+            "A_peak_delta_per_s": float(a_top["delta_a_only_10_minus_00"]),
+            "A_second_position": (int(a_second["counter_position"])
+                                  if a_second else ""),
+            "A_second_delta_per_s": (float(a_second["delta_a_only_10_minus_00"])
+                                     if a_second else ""),
+            "A_peak_margin_per_s": (
+                float(a_top["delta_a_only_10_minus_00"]) -
+                float(a_second["delta_a_only_10_minus_00"]) if a_second else ""),
+            "B_peak_position": b_pos,
+            "B_peak_delta_per_s": float(b_top["delta_b_only_01_minus_00"]),
+            "B_second_position": (int(b_second["counter_position"])
+                                  if b_second else ""),
+            "B_second_delta_per_s": (float(b_second["delta_b_only_01_minus_00"])
+                                     if b_second else ""),
+            "B_peak_margin_per_s": (
+                float(b_top["delta_b_only_01_minus_00"]) -
+                float(b_second["delta_b_only_01_minus_00"]) if b_second else ""),
+            "B_minus_A_mod32": (b_pos - a_pos) % 32,
+            "A_B_distinct_positions": a_pos != b_pos,
+            "both_delta_at_A_per_s": float(a_row["delta_both_11_minus_00"]),
+            "both_delta_at_B_per_s": float(b_row["delta_both_11_minus_00"]),
+            "interaction_at_A_per_s": float(
+                a_row["interaction_11_minus_10_minus_01_plus_00"]),
+            "interaction_at_B_per_s": float(
+                b_row["interaction_11_minus_10_minus_01_plus_00"]),
+            "both_peak_position": int(both_top["counter_position"]),
+            "both_peak_delta_per_s": float(both_top["delta_both_11_minus_00"]),
+            "both_peak_on_A_or_B": int(both_top["counter_position"]) in (a_pos, b_pos),
+        })
+    return output
+
+
 def summarize_runs(rows: list[dict]) -> list[dict]:
     by_run: dict[str, list[dict]] = {}
     for row in rows:
@@ -667,6 +728,8 @@ def main() -> int:
         counter_position_rows)
     counter_position_effects = summarize_counter_position_effects(
         counter_position_run_effects)
+    per_run_counter_mapping = summarize_per_run_counter_mapping(
+        counter_position_run_effects)
     effects = lane_effects(valid_rows)
     sym_features = symbol_features(valid_rows)
     isolated_rows = [summary for lane in ("lane0", "lane1")
@@ -679,6 +742,7 @@ def main() -> int:
     write_csv(root / "counter_position_slot_features.csv", counter_position_rows)
     write_csv(root / "counter_position_run_effects.csv", counter_position_run_effects)
     write_csv(root / "counter_position_effect_summary.csv", counter_position_effects)
+    write_csv(root / "counter_run_mapping.csv", per_run_counter_mapping)
     write_csv(root / "isolated_lane_summary.csv", isolated_rows)
     write_csv(root / "symbol_feature_summary.csv", sym_features)
     write_csv(root / "within_run_lane_effects.csv", effects)
@@ -759,6 +823,25 @@ def main() -> int:
                         if row["allocation_base"]}
     lines.append(
         f"Victim allocation base was fixed across slots within each run and varied across {len(allocation_bases)} distinct base addresses across complete runs; A/B offsets remained 0/256 B.")
+    target_maps = [row for row in per_run_counter_mapping
+                   if row["group"] in ("target_train", "target_test")]
+    if target_maps:
+        shifts: dict[int, int] = {}
+        for row in target_maps:
+            shift = int(row["B_minus_A_mod32"])
+            shifts[shift] = shifts.get(shift, 0) + 1
+        shift_text = ", ".join(f"{shift}:{count}" for shift, count in sorted(shifts.items()))
+        lines.append(
+            "- Per-run dominant positions (chosen within each run, therefore descriptive rather than a held-out decoder): "
+            f"A/B landed on distinct positions in {sum(bool(row['A_B_distinct_positions']) for row in target_maps)}/{len(target_maps)} target runs; "
+            f"median A peak={median([float(row['A_peak_delta_per_s']) for row in target_maps]) / 1e6:.3f} M/s, "
+            f"median A runner-up={median([float(row['A_second_delta_per_s']) for row in target_maps]) / 1e6:.3f} M/s; "
+            f"median B peak={median([float(row['B_peak_delta_per_s']) for row in target_maps]) / 1e6:.3f} M/s, "
+            f"median B runner-up={median([float(row['B_second_delta_per_s']) for row in target_maps]) / 1e6:.3f} M/s.")
+        lines.append(
+            f"  - B-position minus A-position modulo 32 counts: {shift_text}; when both addresses were active, the largest response landed on one of the two mapped positions in {sum(bool(row['both_peak_on_A_or_B']) for row in target_maps)}/{len(target_maps)} target runs.")
+        lines.append(
+            "  - This per-run view is needed because pooling a fixed counter position across allocations can hide a strong response when the GPU allocation base changes.")
     for contrast, description in (("A_only_10_minus_00", "A only (10-00)"),
                                   ("B_only_01_minus_00", "B only (01-00)")):
         train_rows = [row for row in counter_position_effects
