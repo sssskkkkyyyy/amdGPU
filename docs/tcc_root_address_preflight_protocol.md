@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This short preflight checks whether the fpga05 kernel exposes enough AMDGPU GPUVM information to relate a live HIP VRAM allocation to its backing pages. It also records effective profiling capabilities and the ROCm profiler diagnostic. It does not read or modify GPU page tables directly, change driver settings, or run an address sweep.
+This short preflight checks whether the fpga05 kernel exposes enough AMDGPU GPUVM information to relate a live HIP VRAM allocation to its backing pages. It also records effective profiling capabilities and the ROCm profiler diagnostic. It does not read or modify GPU page tables directly, change driver settings, or run an address sweep. It skips `rocminfo`, which exceeded its timeout when invoked as root on the first attempt.
 
 ## Run on fpga05
 

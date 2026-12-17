@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -15,13 +16,26 @@ import time
 
 
 def run_capture(command: list[str], timeout: int = 20) -> dict:
+    process = None
     try:
-        result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=timeout,
-                                check=False)
-        return {"command": command, "exit_code": result.returncode,
-                "output": result.stdout}
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        process = subprocess.Popen(command, text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT)
+        output, _ = process.communicate(timeout=timeout)
+        return {"command": command, "exit_code": process.returncode,
+                "output": output}
+    except subprocess.TimeoutExpired:
+        if process is not None:
+            process.kill()
+            output, _ = process.communicate()
+            return {"command": command, "exit_code": process.returncode,
+                    "timed_out": True, "output": output}
+        return {"command": command, "timed_out": True, "output": ""}
+    except (OSError, KeyboardInterrupt) as exc:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.communicate()
+        if isinstance(exc, KeyboardInterrupt):
+            raise
         return {"command": command, "error": str(exc)}
 
 
@@ -138,29 +152,42 @@ def main() -> int:
     doctor_path = shutil.which("rocprofv3") or "/opt/rocm/bin/rocprofv3"
     report = {
         "status": "running",
-        "host": run_capture(["hostname"]),
-        "kernel": run_capture(["uname", "-a"]),
         "capabilities": capabilities(),
         "debugfs_mounted": Path("/sys/kernel/debug").is_dir(),
-        "rocprofiler_doctor": run_capture([doctor_path, "--doctor"], 60),
-        "rocminfo": run_capture(["/opt/rocm/bin/rocminfo"], 30),
     }
+    write_json(out_dir / "preflight.json", report)
+    report["host"] = run_capture(["hostname"])
+    report["kernel"] = run_capture(["uname", "-a"])
+    report["rocprofiler_doctor"] = run_capture([doctor_path, "--doctor"], 20)
+    write_json(out_dir / "preflight.json", report)
     child = subprocess.Popen([str(binary), str(args.device), str(args.bytes),
                               str(args.hold_seconds)], text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              bufsize=1)
     try:
-        ready_line = child.stdout.readline() if child.stdout else ""
+        ready_line = ""
+        deadline = time.monotonic() + 30
+        if child.stdout:
+            while time.monotonic() < deadline:
+                readable, _, _ = select.select([child.stdout], [], [], 0.25)
+                if readable:
+                    ready_line = child.stdout.readline()
+                    break
+                if child.poll() is not None:
+                    break
         (out_dir / "allocation_probe.log").write_text(ready_line, encoding="utf-8")
         match = re.search(r"READY pid=(\d+).*device_ptr=(\S+).*bytes=(\d+)", ready_line)
         if not match:
-            remainder = child.communicate(timeout=args.hold_seconds + 10)[0]
+            if child.poll() is None:
+                child.kill()
+            remainder = child.communicate()[0]
             with (out_dir / "allocation_probe.log").open("a", encoding="utf-8") as stream:
                 stream.write(remainder or "")
-            report["status"] = "allocation_failed"
+            report["status"] = ("allocation_timeout" if time.monotonic() >= deadline
+                                 else "allocation_failed")
             report["allocation_probe_output"] = ready_line + (remainder or "")
             write_json(out_dir / "preflight.json", report)
-            print(f"ALLOCATION_FAILED: see {out_dir / 'allocation_probe.log'}")
+            print(f"{report['status'].upper()}: see {out_dir / 'allocation_probe.log'}")
             return 1
         pid = int(match.group(1))
         report["allocation_probe"] = {"pid": pid, "device_ptr": match.group(2),
