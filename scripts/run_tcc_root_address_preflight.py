@@ -76,17 +76,39 @@ def capture_debugfs(out_dir: Path, pid: int) -> dict:
         except OSError as exc:
             card["list_error"] = str(exc)
         candidates = [card_dir / "amdgpu_vm_info", card_dir / "amdgpu_gem_info"]
-        try:
-            candidates.extend(card_dir.rglob("vm_pagetable_info"))
-        except OSError:
-            pass
+        find_result = run_capture([
+            "/usr/bin/timeout", "-k", "1s", "5s", "find", str(card_dir),
+            "-maxdepth", "4", "-type", "f", "-name", "vm_pagetable_info", "-print"
+        ], 8)
+        if find_result.get("exit_code") == 0:
+            candidates.extend(Path(line) for line in find_result.get("output", "").splitlines()
+                              if line.strip())
+        else:
+            card["page_table_search"] = {
+                "exit_code": find_result.get("exit_code"),
+                "timed_out": find_result.get("timed_out", False),
+                "error": find_result.get("error"),
+                "output": find_result.get("output", "")[-1000:],
+            }
         for path in candidates:
             if not path.is_file():
                 continue
             name = path.name
             try:
                 print(f"[4/4] Reading {path}", flush=True)
-                data = path.read_text(errors="replace")
+                read_result = run_capture([
+                    "/usr/bin/timeout", "-k", "1s", "5s", "cat", str(path)
+                ], 8)
+                if read_result.get("exit_code") != 0:
+                    card["captures"][name] = {
+                        "error": read_result.get("error"),
+                        "exit_code": read_result.get("exit_code"),
+                        "timed_out": read_result.get("timed_out", False)
+                                        or read_result.get("exit_code") == 124,
+                        "output_tail": read_result.get("output", "")[-1000:],
+                    }
+                    continue
+                data = read_result.get("output", "")
                 lines = data.splitlines()
                 pid_pattern = re.compile(rf"(?<!\d){pid}(?!\d)")
                 process_header = re.compile(r"^\s*pid(?::\s*|\s+)\d+\b", re.IGNORECASE)
