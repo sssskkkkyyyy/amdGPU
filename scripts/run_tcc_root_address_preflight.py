@@ -26,14 +26,25 @@ def run_capture(command: list[str], timeout: int = 20) -> dict:
     except subprocess.TimeoutExpired:
         if process is not None:
             process.kill()
-            output, _ = process.communicate()
+            try:
+                output, _ = process.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                if process.stdout:
+                    process.stdout.close()
+                return {"command": command, "exit_code": None,
+                        "timed_out": True, "kill_wait_timed_out": True,
+                        "output": ""}
             return {"command": command, "exit_code": process.returncode,
                     "timed_out": True, "output": output}
         return {"command": command, "timed_out": True, "output": ""}
     except (OSError, KeyboardInterrupt) as exc:
         if process is not None and process.poll() is None:
             process.kill()
-            process.communicate()
+            try:
+                process.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                if process.stdout:
+                    process.stdout.close()
         if isinstance(exc, KeyboardInterrupt):
             raise
         return {"command": command, "error": str(exc)}
@@ -214,12 +225,20 @@ def main() -> int:
         if not match:
             if child.poll() is None:
                 child.kill()
-            remainder = child.communicate()[0]
+            try:
+                remainder = child.communicate(timeout=2)[0]
+                kill_wait_timed_out = False
+            except subprocess.TimeoutExpired:
+                remainder = ""
+                kill_wait_timed_out = True
+                if child.stdout:
+                    child.stdout.close()
             with (out_dir / "allocation_probe.log").open("a", encoding="utf-8") as stream:
                 stream.write(remainder or "")
             report["status"] = ("allocation_timeout" if time.monotonic() >= deadline
                                  else "allocation_failed")
             report["allocation_probe_output"] = ready_line + (remainder or "")
+            report["allocation_kill_wait_timed_out"] = kill_wait_timed_out
             write_json(out_dir / "preflight.json", report)
             print(f"{report['status'].upper()}: see {out_dir / 'allocation_probe.log'}")
             return 1
@@ -240,7 +259,21 @@ def main() -> int:
             print(f"PREFLIGHT_PARTIAL: see {out_dir / 'preflight.json'}")
             return 1
         write_json(out_dir / "preflight.json", report)
-        remaining, _ = child.communicate(timeout=args.hold_seconds + 10)
+        try:
+            remaining, _ = child.communicate(timeout=args.hold_seconds + 10)
+        except subprocess.TimeoutExpired:
+            report["status"] = "allocation_exit_timeout"
+            child.kill()
+            try:
+                remaining, _ = child.communicate(timeout=2)
+            except subprocess.TimeoutExpired:
+                remaining = ""
+                report["allocation_kill_wait_timed_out"] = True
+                if child.stdout:
+                    child.stdout.close()
+            write_json(out_dir / "preflight.json", report)
+            print(f"ALLOCATION_EXIT_TIMEOUT: see {out_dir / 'preflight.json'}")
+            return 1
         if remaining:
             with (out_dir / "allocation_probe.log").open("a", encoding="utf-8") as stream:
                 stream.write(remaining)
@@ -248,8 +281,12 @@ def main() -> int:
         report["status"] = "complete" if child.returncode == 0 else "allocation_failed"
     finally:
         if child.poll() is None:
-            child.terminate()
-            child.wait(timeout=5)
+            child.kill()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                if child.stdout:
+                    child.stdout.close()
 
     write_json(out_dir / "preflight.json", report)
     print(f"PREFLIGHT_{report['status'].upper()}: {out_dir / 'preflight.json'}")
