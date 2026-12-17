@@ -21,25 +21,41 @@ int main(int argc, char **argv) {
   long hold_seconds = std::strtol(argv[3], &end, 10);
   if (end == argv[3] || *end || hold_seconds < 1 || hold_seconds > 300) return 2;
 
+  std::printf("HIP_STAGE before_hipSetDevice\n");
+  std::fflush(stdout);
   hipError_t status = hipSetDevice(static_cast<int>(device));
   if (status != hipSuccess) {
     std::fprintf(stderr, "hipSetDevice failed: %s\n", hipGetErrorString(status));
     return 1;
   }
+  std::printf("HIP_STAGE after_hipSetDevice\n");
+  std::fflush(stdout);
 
   void *buffer = nullptr;
+  std::printf("HIP_STAGE before_hipMalloc bytes=%llu\n", bytes);
+  std::fflush(stdout);
   status = hipMalloc(&buffer, static_cast<size_t>(bytes));
   if (status != hipSuccess) {
     std::fprintf(stderr, "hipMalloc failed: %s\n", hipGetErrorString(status));
     return 1;
   }
+  std::printf("HIP_STAGE after_hipMalloc device_ptr=%p\n", buffer);
+  std::fflush(stdout);
+  std::printf("HIP_STAGE before_hipMemset\n");
+  std::fflush(stdout);
   status = hipMemset(buffer, 0x5a, static_cast<size_t>(bytes));
+  if (status == hipSuccess) {
+    std::printf("HIP_STAGE after_hipMemset before_sync\n");
+    std::fflush(stdout);
+  }
   if (status == hipSuccess) status = hipDeviceSynchronize();
   if (status != hipSuccess) {
     std::fprintf(stderr, "allocation touch failed: %s\n", hipGetErrorString(status));
     hipFree(buffer);
     return 1;
   }
+  std::printf("HIP_STAGE after_hipDeviceSynchronize\n");
+  std::fflush(stdout);
 
   std::printf("READY pid=%ld device=%ld device_ptr=%p bytes=%llu hold_seconds=%ld\n",
               static_cast<long>(getpid()), device, buffer, bytes, hold_seconds);

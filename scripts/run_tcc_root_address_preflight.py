@@ -210,18 +210,26 @@ def main() -> int:
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              bufsize=1)
     try:
-        ready_line = ""
+        ready_lines = []
+        match = None
         deadline = time.monotonic() + 30
         if child.stdout:
             while time.monotonic() < deadline:
                 readable, _, _ = select.select([child.stdout], [], [], 0.25)
                 if readable:
-                    ready_line = child.stdout.readline()
-                    break
+                    line = child.stdout.readline()
+                    if not line:
+                        break
+                    ready_lines.append(line)
+                    print(f"  {line.rstrip()}", flush=True)
+                    match = re.search(
+                        r"READY pid=(\d+).*device_ptr=(\S+).*bytes=(\d+)", line)
+                    if match:
+                        break
                 if child.poll() is not None:
                     break
-        (out_dir / "allocation_probe.log").write_text(ready_line, encoding="utf-8")
-        match = re.search(r"READY pid=(\d+).*device_ptr=(\S+).*bytes=(\d+)", ready_line)
+        ready_output = "".join(ready_lines)
+        (out_dir / "allocation_probe.log").write_text(ready_output, encoding="utf-8")
         if not match:
             if child.poll() is None:
                 child.kill()
@@ -237,7 +245,7 @@ def main() -> int:
                 stream.write(remainder or "")
             report["status"] = ("allocation_timeout" if time.monotonic() >= deadline
                                  else "allocation_failed")
-            report["allocation_probe_output"] = ready_line + (remainder or "")
+            report["allocation_probe_output"] = ready_output + (remainder or "")
             report["allocation_kill_wait_timed_out"] = kill_wait_timed_out
             write_json(out_dir / "preflight.json", report)
             print(f"{report['status'].upper()}: see {out_dir / 'allocation_probe.log'}")
