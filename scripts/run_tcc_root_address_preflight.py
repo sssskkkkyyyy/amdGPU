@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Check root profiling access and capture AMDGPU VM debugfs for a live HIP BO."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+
+def run_capture(command: list[str], timeout: int = 20) -> dict:
+    try:
+        result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=timeout,
+                                check=False)
+        return {"command": command, "exit_code": result.returncode,
+                "output": result.stdout}
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"command": command, "error": str(exc)}
+
+
+def write_json(path: Path, value: dict) -> None:
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8")
+
+
+def capabilities() -> dict:
+    result = {"uid": os.getuid(), "euid": os.geteuid(),
+              "cap_eff_hex": None, "cap_sys_admin": False,
+              "cap_perfmon": False}
+    try:
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("CapEff:"):
+                value = int(line.split()[1], 16)
+                result["cap_eff_hex"] = f"{value:016x}"
+                result["cap_sys_admin"] = bool(value & (1 << 21))
+                result["cap_perfmon"] = bool(value & (1 << 38))
+                break
+    except OSError as exc:
+        result["read_error"] = str(exc)
+    return result
+
+
+def capture_debugfs(out_dir: Path, pid: int) -> dict:
+    root = Path("/sys/kernel/debug/dri")
+    result = {"root": str(root), "exists": root.is_dir(), "cards": []}
+    if not root.is_dir():
+        return result
+    for card_dir in sorted(root.iterdir()):
+        if not card_dir.is_dir():
+            continue
+        card = {"directory": str(card_dir), "files": [], "captures": {}}
+        try:
+            card["files"] = sorted(p.name for p in card_dir.iterdir())
+        except OSError as exc:
+            card["list_error"] = str(exc)
+        candidates = [card_dir / "amdgpu_vm_info", card_dir / "amdgpu_gem_info"]
+        try:
+            candidates.extend(card_dir.rglob("vm_pagetable_info"))
+        except OSError:
+            pass
+        for path in candidates:
+            if not path.is_file():
+                continue
+            name = path.name
+            try:
+                data = path.read_text(errors="replace")
+                lines = data.splitlines()
+                pid_pattern = re.compile(rf"(?<!\d){pid}(?!\d)")
+                matching = [i for i, line in enumerate(lines) if pid_pattern.search(line)]
+                path_has_pid = str(pid) in str(path)
+                selected = set()
+                if path_has_pid:
+                    selected.update(range(len(lines)))
+                else:
+                    for index in matching:
+                        selected.update(range(max(0, index - 2),
+                                              min(len(lines), index + 26)))
+                target = None
+                if selected:
+                    target = out_dir / f"{card_dir.name}_{name}_{len(card['captures'])}.txt"
+                    target.write_text("\n".join(lines[i] for i in sorted(selected)) + "\n",
+                                      encoding="utf-8")
+                card["captures"][name] = {
+                    "saved": target.name if target else None,
+                    "contains_probe_pid": bool(matching) or path_has_pid,
+                    "relevant_lines_saved": len(selected),
+                    "source_bytes": len(data.encode("utf-8", errors="replace")),
+                }
+            except OSError as exc:
+                card["captures"][name] = {"error": str(exc)}
+        result["cards"].append(card)
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("--bytes", type=int, default=64 * 1024 * 1024)
+    parser.add_argument("--hold-seconds", type=int, default=20)
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args()
+    if args.device < 0 or args.bytes < 4096 or not 1 <= args.hold_seconds <= 300:
+        parser.error("device must be nonnegative, bytes >= 4096, hold-seconds 1..300")
+
+    repo = Path(__file__).resolve().parents[1]
+    out_dir = Path(args.out).resolve()
+    if out_dir == repo or repo not in out_dir.parents:
+        parser.error("--out must be a child of the repository")
+    if out_dir.exists():
+        parser.error(f"output already exists: {out_dir}")
+    out_dir.mkdir(parents=True)
+
+    hipcc = Path(os.environ.get("HIPCC", "/opt/rocm/bin/hipcc"))
+    binary = out_dir / "tcc_gpuvm_hold"
+    build = run_capture([str(hipcc), "-O2", "-std=c++17",
+                         str(repo / "src/tcc_gpuvm_hold.cpp"), "-o", str(binary)], 120)
+    (out_dir / "build.log").write_text(build.get("output", "") + "\n",
+                                        encoding="utf-8")
+    if build.get("exit_code") != 0:
+        write_json(out_dir / "preflight.json", {"status": "build_failed",
+                    "build": build, "capabilities": capabilities()})
+        print(f"BUILD_FAILED: see {out_dir / 'build.log'}")
+        return 1
+
+    doctor_path = shutil.which("rocprofv3") or "/opt/rocm/bin/rocprofv3"
+    report = {
+        "status": "running",
+        "host": run_capture(["hostname"]),
+        "kernel": run_capture(["uname", "-a"]),
+        "capabilities": capabilities(),
+        "debugfs_mounted": Path("/sys/kernel/debug").is_dir(),
+        "rocprofiler_doctor": run_capture([doctor_path, "--doctor"], 60),
+        "rocminfo": run_capture(["/opt/rocm/bin/rocminfo"], 30),
+    }
+    child = subprocess.Popen([str(binary), str(args.device), str(args.bytes),
+                              str(args.hold_seconds)], text=True,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             bufsize=1)
+    try:
+        ready_line = child.stdout.readline() if child.stdout else ""
+        (out_dir / "allocation_probe.log").write_text(ready_line, encoding="utf-8")
+        match = re.search(r"READY pid=(\d+).*device_ptr=(\S+).*bytes=(\d+)", ready_line)
+        if not match:
+            remainder = child.communicate(timeout=args.hold_seconds + 10)[0]
+            with (out_dir / "allocation_probe.log").open("a", encoding="utf-8") as stream:
+                stream.write(remainder or "")
+            report["status"] = "allocation_failed"
+            report["allocation_probe_output"] = ready_line + (remainder or "")
+            write_json(out_dir / "preflight.json", report)
+            print(f"ALLOCATION_FAILED: see {out_dir / 'allocation_probe.log'}")
+            return 1
+        pid = int(match.group(1))
+        report["allocation_probe"] = {"pid": pid, "device_ptr": match.group(2),
+                                       "bytes": int(match.group(3))}
+        report["debugfs"] = capture_debugfs(out_dir, pid)
+        remaining, _ = child.communicate(timeout=args.hold_seconds + 10)
+        if remaining:
+            with (out_dir / "allocation_probe.log").open("a", encoding="utf-8") as stream:
+                stream.write(remaining)
+        report["allocation_exit_code"] = child.returncode
+        report["status"] = "complete" if child.returncode == 0 else "allocation_failed"
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(timeout=5)
+
+    write_json(out_dir / "preflight.json", report)
+    print(f"PREFLIGHT_{report['status'].upper()}: {out_dir / 'preflight.json'}")
+    return 0 if report["status"] == "complete" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
