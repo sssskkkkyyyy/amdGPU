@@ -14,7 +14,7 @@ sudo -E python3 scripts/run_tcc_root_address_preflight.py \
   --out results/tcc_root_address_preflight_01
 ```
 
-The helper allocates and touches a 64 MiB HIP device buffer, prints its GPU virtual pointer, and keeps it alive while the script reads AMDGPU debugfs. It exits after 20 seconds and frees the allocation. The script captures `amdgpu_vm_info`, `amdgpu_gem_info`, and `vm_pagetable_info` when present. It checks every `/sys/kernel/debug/dri/*` card directory because this node has four MI210 devices.
+The helper allocates and touches a 64 MiB HIP device buffer, prints its GPU virtual pointer, and keeps it alive while the script reads AMDGPU debugfs. It exits after 20 seconds and frees the allocation. The script captures `amdgpu_vm_info`, `amdgpu_gem_info`, and `vm_pagetable_info` when present. It checks every `/sys/kernel/debug/dri/*` card directory because this node has four MI210 devices. For VM/GEM summaries it saves the complete section for the temporary process, through the next process header.
 
 ## Completion and files to return
 
@@ -24,7 +24,7 @@ find results/tcc_root_address_preflight_01 -maxdepth 1 -type f -printf '%f %s by
 tar -czf results/tcc_root_address_preflight_01.tar.gz -C results tcc_root_address_preflight_01
 ```
 
-Send `results/tcc_root_address_preflight_01.tar.gz`. It contains the JSON report, HIP build log, allocation output, and any captured VM/GEM debugfs files. The report records whether the live allocation PID appears in each debugfs capture.
+Send the new run's `.tar.gz`. It contains the JSON report, HIP build log, allocation output, and any captured VM/GEM debugfs files. The report records whether the live allocation PID appears in each debugfs capture. A `PREFLIGHT_PARTIAL` result still writes `preflight.json`; send the archive and the console error.
 
 ## How to interpret it
 

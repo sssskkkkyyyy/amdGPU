@@ -73,6 +73,7 @@ def capture_debugfs(out_dir: Path, pid: int) -> dict:
                 data = path.read_text(errors="replace")
                 lines = data.splitlines()
                 pid_pattern = re.compile(rf"(?<!\d){pid}(?!\d)")
+                process_header = re.compile(r"^\s*pid:?\s+\d+\b", re.IGNORECASE)
                 matching = [i for i, line in enumerate(lines) if pid_pattern.search(line)]
                 path_has_pid = str(pid) in str(path)
                 selected = set()
@@ -80,8 +81,13 @@ def capture_debugfs(out_dir: Path, pid: int) -> dict:
                     selected.update(range(len(lines)))
                 else:
                     for index in matching:
-                        selected.update(range(max(0, index - 2),
-                                              min(len(lines), index + 26)))
+                        start = index
+                        while start > 0 and not process_header.match(lines[start]):
+                            start -= 1
+                        end = index + 1
+                        while end < len(lines) and not process_header.match(lines[end]):
+                            end += 1
+                        selected.update(range(start, end))
                 target = None
                 if selected:
                     target = out_dir / f"{card_dir.name}_{name}_{len(card['captures'])}.txt"
@@ -159,7 +165,16 @@ def main() -> int:
         pid = int(match.group(1))
         report["allocation_probe"] = {"pid": pid, "device_ptr": match.group(2),
                                        "bytes": int(match.group(3))}
-        report["debugfs"] = capture_debugfs(out_dir, pid)
+        write_json(out_dir / "preflight.json", report)
+        try:
+            report["debugfs"] = capture_debugfs(out_dir, pid)
+        except Exception as exc:
+            report["debugfs_capture_error"] = f"{type(exc).__name__}: {exc}"
+            report["status"] = "partial"
+            write_json(out_dir / "preflight.json", report)
+            print(f"PREFLIGHT_PARTIAL: see {out_dir / 'preflight.json'}")
+            return 1
+        write_json(out_dir / "preflight.json", report)
         remaining, _ = child.communicate(timeout=args.hold_seconds + 10)
         if remaining:
             with (out_dir / "allocation_probe.log").open("a", encoding="utf-8") as stream:
