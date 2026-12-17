@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check root profiling access and capture AMDGPU VM debugfs for a live HIP BO."""
+"""Check root profiling access and test a bounded HIP allocation."""
 
 from __future__ import annotations
 
@@ -94,86 +94,24 @@ def capture_process_state(pid: int, out_dir: Path) -> dict:
     return result
 
 
-def capture_debugfs(out_dir: Path, pid: int) -> dict:
-    root = Path("/sys/kernel/debug/dri")
-    result = {"root": str(root), "exists": root.is_dir(), "cards": []}
-    if not root.is_dir():
-        return result
-    for card_dir in sorted(root.iterdir()):
-        if not card_dir.is_dir():
-            continue
-        print(f"[4/4] Inspecting {card_dir}", flush=True)
-        card = {"directory": str(card_dir), "files": [], "captures": {}}
-        try:
-            card["files"] = sorted(p.name for p in card_dir.iterdir())
-        except OSError as exc:
-            card["list_error"] = str(exc)
-        candidates = [card_dir / "amdgpu_vm_info", card_dir / "amdgpu_gem_info"]
-        find_result = run_capture([
-            "/usr/bin/timeout", "-k", "1s", "5s", "find", str(card_dir),
-            "-maxdepth", "4", "-type", "f", "-name", "vm_pagetable_info", "-print"
-        ], 8)
-        if find_result.get("exit_code") == 0:
-            candidates.extend(Path(line) for line in find_result.get("output", "").splitlines()
-                              if line.strip())
-        else:
-            card["page_table_search"] = {
-                "exit_code": find_result.get("exit_code"),
-                "timed_out": find_result.get("timed_out", False),
-                "error": find_result.get("error"),
-                "output": find_result.get("output", "")[-1000:],
-            }
-        for path in candidates:
-            if not path.is_file():
-                continue
-            name = path.name
-            try:
-                print(f"[4/4] Reading {path}", flush=True)
-                read_result = run_capture([
-                    "/usr/bin/timeout", "-k", "1s", "5s", "cat", str(path)
-                ], 8)
-                if read_result.get("exit_code") != 0:
-                    card["captures"][name] = {
-                        "error": read_result.get("error"),
-                        "exit_code": read_result.get("exit_code"),
-                        "timed_out": read_result.get("timed_out", False)
-                                        or read_result.get("exit_code") == 124,
-                        "output_tail": read_result.get("output", "")[-1000:],
-                    }
-                    continue
-                data = read_result.get("output", "")
-                lines = data.splitlines()
-                pid_pattern = re.compile(rf"(?<!\d){pid}(?!\d)")
-                process_header = re.compile(r"^\s*pid(?::\s*|\s+)\d+\b", re.IGNORECASE)
-                matching = [i for i, line in enumerate(lines) if pid_pattern.search(line)]
-                path_has_pid = str(pid) in str(path)
-                selected = set()
-                if path_has_pid:
-                    selected.update(range(len(lines)))
-                else:
-                    for index in matching:
-                        start = index
-                        while start > 0 and not process_header.match(lines[start]):
-                            start -= 1
-                        end = index + 1
-                        while end < len(lines) and not process_header.match(lines[end]):
-                            end += 1
-                        selected.update(range(start, end))
-                target = None
-                if selected:
-                    target = out_dir / f"{card_dir.name}_{name}_{len(card['captures'])}.txt"
-                    target.write_text("\n".join(lines[i] for i in sorted(selected)) + "\n",
-                                      encoding="utf-8")
-                card["captures"][name] = {
-                    "saved": target.name if target else None,
-                    "contains_probe_pid": bool(matching) or path_has_pid,
-                    "relevant_lines_saved": len(selected),
-                    "source_bytes": len(data.encode("utf-8", errors="replace")),
-                }
-            except OSError as exc:
-                card["captures"][name] = {"error": str(exc)}
-        result["cards"].append(card)
-    return result
+def kernel_gpu_health() -> dict:
+    dmesg = run_capture(["dmesg", "-T"], 10)
+    ps = run_capture(["ps", "-eo", "pid=,stat=,comm="], 5)
+    oops_lines = [line for line in dmesg.get("output", "").splitlines()
+                  if "amdgpu_debugfs_vm_info_show" in line
+                  or "amdgpu_bo_print_info" in line
+                  or "Failed to reserve buffers in ttm" in line]
+    stuck_processes = []
+    for line in ps.get("output", "").splitlines():
+        fields = line.split()
+        if len(fields) >= 3 and fields[1].startswith("D") and fields[2] in {
+                "tcc_gpuvm_hold", "rocminfo"}:
+            stuck_processes.append({"pid": fields[0], "state": fields[1],
+                                    "command": fields[2]})
+    return {"dmesg_oops_matches": oops_lines[-20:],
+            "stuck_gpu_processes": stuck_processes,
+            "dmesg_read_error": dmesg.get("error"),
+            "ps_read_error": ps.get("error")}
 
 
 def main() -> int:
@@ -194,6 +132,17 @@ def main() -> int:
         parser.error(f"output already exists: {out_dir}")
     out_dir.mkdir(parents=True)
 
+    health = kernel_gpu_health()
+    if health["dmesg_oops_matches"] or health["stuck_gpu_processes"]:
+        write_json(out_dir / "preflight.json", {
+            "status": "blocked_amdgpu_kernel_state",
+            "kernel_gpu_health": health,
+            "note": "No HIP helper or AMDGPU debugfs file was accessed.",
+        })
+        print(f"PREFLIGHT_BLOCKED: AMDGPU Oops or stuck GPU process detected. "
+              f"See {out_dir / 'preflight.json'}", flush=True)
+        return 2
+
     hipcc = Path(os.environ.get("HIPCC", "/opt/rocm/bin/hipcc"))
     binary = out_dir / "tcc_gpuvm_hold"
     print(f"[1/4] Building HIP allocation helper with {hipcc}", flush=True)
@@ -212,10 +161,10 @@ def main() -> int:
     report = {
         "status": "running",
         "capabilities": capabilities(),
-        "debugfs_mounted": Path("/sys/kernel/debug").is_dir(),
+        "amdgpu_debugfs_accessed": False,
     }
     write_json(out_dir / "preflight.json", report)
-    print("[2/4] Collecting host, kernel, capabilities, and rocprofv3 doctor output",
+    print("[2/4] Collecting host, kernel, capabilities, and rocprofv3 version",
           flush=True)
     report["host"] = run_capture(["hostname"])
     report["kernel"] = run_capture(["uname", "-a"])
@@ -278,17 +227,8 @@ def main() -> int:
         write_json(out_dir / "preflight.json", report)
         print(f"[3/4] Allocation ready pid={pid} device_ptr={match.group(2)}",
               flush=True)
-        print("[4/4] Reading AMDGPU debugfs entries for the live allocation",
-              flush=True)
-        try:
-            report["debugfs"] = capture_debugfs(out_dir, pid)
-        except Exception as exc:
-            report["debugfs_capture_error"] = f"{type(exc).__name__}: {exc}"
-            report["status"] = "partial"
-            write_json(out_dir / "preflight.json", report)
-            print(f"PREFLIGHT_PARTIAL: see {out_dir / 'preflight.json'}")
-            return 1
-        write_json(out_dir / "preflight.json", report)
+        # Do not read AMDGPU debugfs. On the server, reading amdgpu_vm_info
+        # triggered a NULL dereference in amdgpu_bo_print_info.
         try:
             remaining, _ = child.communicate(timeout=args.hold_seconds + 10)
         except subprocess.TimeoutExpired:
