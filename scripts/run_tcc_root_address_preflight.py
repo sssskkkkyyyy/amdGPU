@@ -87,7 +87,7 @@ def capture_debugfs(out_dir: Path, pid: int) -> dict:
                 data = path.read_text(errors="replace")
                 lines = data.splitlines()
                 pid_pattern = re.compile(rf"(?<!\d){pid}(?!\d)")
-                process_header = re.compile(r"^\s*pid:?\s+\d+\b", re.IGNORECASE)
+                process_header = re.compile(r"^\s*pid(?::\s*|\s+)\d+\b", re.IGNORECASE)
                 matching = [i for i, line in enumerate(lines) if pid_pattern.search(line)]
                 path_has_pid = str(pid) in str(path)
                 selected = set()
