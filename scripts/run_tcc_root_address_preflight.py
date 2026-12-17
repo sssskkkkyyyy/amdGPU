@@ -72,6 +72,28 @@ def capabilities() -> dict:
     return result
 
 
+def capture_process_state(pid: int, out_dir: Path) -> dict:
+    result = {"pid": pid}
+    status_path = Path(f"/proc/{pid}/status")
+    for name, path in (("status", status_path),
+                       ("wchan", Path(f"/proc/{pid}/wchan")),
+                       ("kernel_stack", Path(f"/proc/{pid}/stack"))):
+        try:
+            data = path.read_text(errors="replace")
+            target = out_dir / f"allocation_{name}.txt"
+            target.write_text(data, encoding="utf-8")
+            result[name] = target.name
+            if name == "status":
+                state_line = next((line for line in data.splitlines()
+                                   if line.startswith("State:")), None)
+                result["state"] = state_line
+            elif name == "wchan":
+                result["wait_channel"] = data.strip()
+        except OSError as exc:
+            result[f"{name}_error"] = str(exc)
+    return result
+
+
 def capture_debugfs(out_dir: Path, pid: int) -> dict:
     root = Path("/sys/kernel/debug/dri")
     result = {"root": str(root), "exists": root.is_dir(), "cards": []}
@@ -186,7 +208,7 @@ def main() -> int:
         return 1
     print("[1/4] Build complete", flush=True)
 
-    doctor_path = shutil.which("rocprofv3") or "/opt/rocm/bin/rocprofv3"
+    rocprof_path = shutil.which("rocprofv3") or "/opt/rocm/bin/rocprofv3"
     report = {
         "status": "running",
         "capabilities": capabilities(),
@@ -197,18 +219,17 @@ def main() -> int:
           flush=True)
     report["host"] = run_capture(["hostname"])
     report["kernel"] = run_capture(["uname", "-a"])
-    report["rocprofiler_doctor"] = run_capture([doctor_path, "--doctor"], 20)
+    report["rocprofv3_version"] = run_capture([rocprof_path, "--version"], 10)
     write_json(out_dir / "preflight.json", report)
-    if report["rocprofiler_doctor"].get("timed_out"):
-        print("[2/4] rocprofv3 --doctor exceeded 20 seconds and was stopped; continuing",
-              flush=True)
-    else:
-        print("[2/4] Host and profiler diagnostics complete", flush=True)
+    print("[2/4] Host and profiler version collection complete", flush=True)
     print(f"[3/4] Allocating {args.bytes} bytes on HIP device {args.device}", flush=True)
     child = subprocess.Popen([str(binary), str(args.device), str(args.bytes),
                               str(args.hold_seconds)], text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              bufsize=1)
+    report["allocation_helper_pid"] = child.pid
+    write_json(out_dir / "preflight.json", report)
+    print(f"[3/4] HIP helper pid={child.pid}", flush=True)
     try:
         ready_lines = []
         match = None
@@ -231,6 +252,7 @@ def main() -> int:
         ready_output = "".join(ready_lines)
         (out_dir / "allocation_probe.log").write_text(ready_output, encoding="utf-8")
         if not match:
+            report["allocation_process_state"] = capture_process_state(child.pid, out_dir)
             if child.poll() is None:
                 child.kill()
             try:

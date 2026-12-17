@@ -2,7 +2,7 @@
 
 ## Purpose
 
-This short preflight checks whether the fpga05 kernel exposes enough AMDGPU GPUVM information to relate a live HIP VRAM allocation to its backing pages. It also records effective profiling capabilities and the ROCm profiler diagnostic. It does not read or modify GPU page tables directly, change driver settings, or run an address sweep. It skips `rocminfo`, which exceeded its timeout when invoked as root on the first attempt.
+This short preflight checks whether the fpga05 kernel exposes enough AMDGPU GPUVM information to relate a live HIP VRAM allocation to its backing pages. It also records effective profiling capabilities and the ROCm profiler version. It does not read or modify GPU page tables directly, change driver settings, or run an address sweep. It skips `rocminfo`, which exceeded its timeout when invoked as root, and `rocprofv3 --doctor`, which this server's ROCm version does not support.
 
 ## Run on fpga05
 
@@ -14,7 +14,7 @@ sudo -E python3 scripts/run_tcc_root_address_preflight.py \
   --out results/tcc_root_address_preflight_01
 ```
 
-The helper allocates and touches a 64 MiB HIP device buffer, prints its GPU virtual pointer, and keeps it alive while the script reads AMDGPU debugfs. It exits after 20 seconds and frees the allocation. The script captures `amdgpu_vm_info`, `amdgpu_gem_info`, and `vm_pagetable_info` when present. It checks every `/sys/kernel/debug/dri/*` card directory because this node has four MI210 devices. For VM/GEM summaries it saves the complete section for the temporary process, through the next process header.
+The helper allocates and touches a 64 MiB HIP device buffer, prints its GPU virtual pointer, and keeps it alive while the script reads AMDGPU debugfs. It exits after 20 seconds and frees the allocation. The script captures `amdgpu_vm_info`, `amdgpu_gem_info`, and `vm_pagetable_info` when present. It checks every `/sys/kernel/debug/dri/*` card directory because this node has four MI210 devices. For VM/GEM summaries it saves the complete section for the temporary process, through the next process header. If HIP setup times out, the report also captures the helper's PID, process state, wait channel, and kernel stack when the OS permits.
 
 ## Completion and files to return
 
