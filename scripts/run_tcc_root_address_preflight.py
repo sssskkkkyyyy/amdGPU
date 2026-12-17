@@ -69,6 +69,7 @@ def capture_debugfs(out_dir: Path, pid: int) -> dict:
     for card_dir in sorted(root.iterdir()):
         if not card_dir.is_dir():
             continue
+        print(f"[4/4] Inspecting {card_dir}", flush=True)
         card = {"directory": str(card_dir), "files": [], "captures": {}}
         try:
             card["files"] = sorted(p.name for p in card_dir.iterdir())
@@ -84,6 +85,7 @@ def capture_debugfs(out_dir: Path, pid: int) -> dict:
                 continue
             name = path.name
             try:
+                print(f"[4/4] Reading {path}", flush=True)
                 data = path.read_text(errors="replace")
                 lines = data.splitlines()
                 pid_pattern = re.compile(rf"(?<!\d){pid}(?!\d)")
@@ -139,6 +141,7 @@ def main() -> int:
 
     hipcc = Path(os.environ.get("HIPCC", "/opt/rocm/bin/hipcc"))
     binary = out_dir / "tcc_gpuvm_hold"
+    print(f"[1/4] Building HIP allocation helper with {hipcc}", flush=True)
     build = run_capture([str(hipcc), "-O2", "-std=c++17",
                          str(repo / "src/tcc_gpuvm_hold.cpp"), "-o", str(binary)], 120)
     (out_dir / "build.log").write_text(build.get("output", "") + "\n",
@@ -148,6 +151,7 @@ def main() -> int:
                     "build": build, "capabilities": capabilities()})
         print(f"BUILD_FAILED: see {out_dir / 'build.log'}")
         return 1
+    print("[1/4] Build complete", flush=True)
 
     doctor_path = shutil.which("rocprofv3") or "/opt/rocm/bin/rocprofv3"
     report = {
@@ -156,10 +160,18 @@ def main() -> int:
         "debugfs_mounted": Path("/sys/kernel/debug").is_dir(),
     }
     write_json(out_dir / "preflight.json", report)
+    print("[2/4] Collecting host, kernel, capabilities, and rocprofv3 doctor output",
+          flush=True)
     report["host"] = run_capture(["hostname"])
     report["kernel"] = run_capture(["uname", "-a"])
     report["rocprofiler_doctor"] = run_capture([doctor_path, "--doctor"], 20)
     write_json(out_dir / "preflight.json", report)
+    if report["rocprofiler_doctor"].get("timed_out"):
+        print("[2/4] rocprofv3 --doctor exceeded 20 seconds and was stopped; continuing",
+              flush=True)
+    else:
+        print("[2/4] Host and profiler diagnostics complete", flush=True)
+    print(f"[3/4] Allocating {args.bytes} bytes on HIP device {args.device}", flush=True)
     child = subprocess.Popen([str(binary), str(args.device), str(args.bytes),
                               str(args.hold_seconds)], text=True,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -193,6 +205,10 @@ def main() -> int:
         report["allocation_probe"] = {"pid": pid, "device_ptr": match.group(2),
                                        "bytes": int(match.group(3))}
         write_json(out_dir / "preflight.json", report)
+        print(f"[3/4] Allocation ready pid={pid} device_ptr={match.group(2)}",
+              flush=True)
+        print("[4/4] Reading AMDGPU debugfs entries for the live allocation",
+              flush=True)
         try:
             report["debugfs"] = capture_debugfs(out_dir, pid)
         except Exception as exc:
