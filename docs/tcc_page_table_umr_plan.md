@@ -88,3 +88,13 @@ Send the Stage 1 output. If Stage 2 and Stage 3 pass, also send the helper's REA
 - UMR user-queue support and kernel requirements: https://umr.readthedocs.io/en/main/user_queue.html
 - Linux AMDGPU debugfs documentation: https://docs.kernel.org/gpu/amdgpu/debugfs.html
 - AMDGPU per-client vm_pagetable_info patch discussion: https://lkml.iu.edu/2507.0/00126.html
+
+## If the live file is still absent
+
+First verify the helper completed HIP initialization and is sleeping in its hold interval. A process merely appearing in pgrep is not enough. While it is alive, check its state and device file descriptors:
+
+    ps -o pid,ppid,stat,wchan:32,etime,cmd -p <PID>
+    sudo ls -l /proc/<PID>/fd | grep -E '/dev/(kfd|dri/render)' || true
+    sudo find /sys/kernel/debug/dri -maxdepth 5 -type d -print | sort | head -100
+
+Do not read any amdgpu_vm_info or amdgpu_gem_info files. If the helper is in D state or never printed READY, stop and send the state output. If it printed READY and has an amdgpu render-node file descriptor but no vm_pagetable_info exists, the module source contains the handler but the live debugfs client entry is not being created or is attached at an unexpected path. At that point, collect the debugfs directory listing and the driver-source call site before attempting any UMR page walk.
