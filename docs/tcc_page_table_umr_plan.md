@@ -111,3 +111,9 @@ Read-only follow-up:
       /usr/src/linux-headers-$(uname -r) 2>/dev/null | head -100
 
 Do not infer driver support from the amdgpu handler alone. If the matching DRM-core creation helper and field are absent from the running kernel's headers/source, UMR's per-client attach path likely needs a DRM-core backport as well. Do not rebuild or reload the shared GPU driver until this is established.
+
+## Current fpga05 finding
+
+The live helper PID 1327620 reached hrtimer_nanosleep and held /dev/kfd plus render-node descriptors. CONFIG_DEBUG_FS is enabled, the amdgpu DKMS source contains the vm_pagetable_info handler, and amdgpu_kms.c calls the initializer. Yet no DRM client-* directory, vm_pagetable_info, or mqd_info file appeared under /sys/kernel/debug/dri.
+
+This points beyond the AMDGPU handler: the generic DRM per-client debugfs parent likely is not being created by the running 5.15 DRM core. The DRM-core client-id support was a separate patch series from the AMDGPU per-client page-table handler. Installing only the UMR userspace binary will not create that missing kernel interface.
