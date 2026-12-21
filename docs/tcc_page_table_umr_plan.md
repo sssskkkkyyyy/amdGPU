@@ -98,3 +98,16 @@ First verify the helper completed HIP initialization and is sleeping in its hold
     sudo find /sys/kernel/debug/dri -maxdepth 5 -type d -print | sort | head -100
 
 Do not read any amdgpu_vm_info or amdgpu_gem_info files. If the helper is in D state or never printed READY, stop and send the state output. If it printed READY and has an amdgpu render-node file descriptor but no vm_pagetable_info exists, the module source contains the handler but the live debugfs client entry is not being created or is attached at an unexpected path. At that point, collect the debugfs directory listing and the driver-source call site before attempting any UMR page walk.
+
+## Interpretation when the helper is sleeping but no client directory exists
+
+If the helper is in hrtimer_nanosleep after READY, its PID has /dev/kfd and render-node descriptors, CONFIG_DEBUG_FS is enabled, and no client-* directory or vm_pagetable_info file appears, the likely missing layer is generic DRM per-client debugfs registration. The amdgpu-specific handler may be present and called while its parent file->debugfs_client directory is not created by the kernel DRM core. The per-client DRM infrastructure was introduced as a separate DRM-core patch series and was queued for a much newer kernel line than this host's 5.15 base.
+
+Read-only follow-up:
+
+    sudo grep -R -n --include='*.h' --include='*.c' \
+      -E 'drm_debugfs_clients_add|debugfs_client|client_id' \
+      /usr/src/amdgpu-6.16.13-2341068.22.04 \
+      /usr/src/linux-headers-$(uname -r) 2>/dev/null | head -100
+
+Do not infer driver support from the amdgpu handler alone. If the matching DRM-core creation helper and field are absent from the running kernel's headers/source, UMR's per-client attach path likely needs a DRM-core backport as well. Do not rebuild or reload the shared GPU driver until this is established.
