@@ -117,3 +117,7 @@ Do not infer driver support from the amdgpu handler alone. If the matching DRM-c
 The live helper PID 1327620 reached hrtimer_nanosleep and held /dev/kfd plus render-node descriptors. CONFIG_DEBUG_FS is enabled, the amdgpu DKMS source contains the vm_pagetable_info handler, and amdgpu_kms.c calls the initializer. Yet no DRM client-* directory, vm_pagetable_info, or mqd_info file appeared under /sys/kernel/debug/dri.
 
 This points beyond the AMDGPU handler: the generic DRM per-client debugfs parent likely is not being created by the running 5.15 DRM core. The DRM-core client-id support was a separate patch series from the AMDGPU per-client page-table handler. Installing only the UMR userspace binary will not create that missing kernel interface.
+
+## Important path check
+
+Do not conclude that vm_pagetable_info is absent solely because it was not found below /sys/kernel/debug/dri. Linux debugfs_create_file creates an entry at the debugfs root when its parent dentry is NULL. If file->debugfs_client is NULL, the AMDGPU handler may therefore create /sys/kernel/debug/vm_pagetable_info. Check the full debugfs root while the helper is alive before diagnosing missing DRM-core support.
