@@ -4,7 +4,16 @@
 #include <rocprofiler-sdk/buffer.h>
 #include <rocprofiler-sdk/counters.h>
 #include <rocprofiler-sdk/device_counting_service.h>
+#if __has_include(<rocprofiler-sdk/profile_config.h>)
 #include <rocprofiler-sdk/profile_config.h>
+#elif __has_include(<rocprofiler-sdk/deprecated/profile_config.h>)
+// ROCprofiler-SDK 1.3 moved profile_config to the deprecated compatibility
+// directory and forwards these calls to counter_config. Keep the old API here
+// so the same sampler builds against ROCm 6.x and current ROCm Core SDKs.
+#include <rocprofiler-sdk/deprecated/profile_config.h>
+#else
+#error "ROCprofiler-SDK profile_config compatibility header was not found"
+#endif
 #include <rocprofiler-sdk/registration.h>
 #include <rocprofiler-sdk/rocprofiler.h>
 
