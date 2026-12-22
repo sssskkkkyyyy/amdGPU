@@ -79,6 +79,25 @@ cat results/tcc_req_blind_10ms_01/multicounter_analysis.txt
 
 在时序、采样和聚合边界都一致之前，不把 TCC_REQ 结果与 TCC_BUSY 的 10 ms 成功直接并列；TCC_REQ 在 device-counting 下的历史异常仍需作为主要解释候选。若时间分辨率门失败，应停止该线并回到聚合 TCC_BUSY，而不是继续 32-lane。
 
+## 10 ms 二路 TCC_BUSY 已确认，四路 preamble 扩展
+
+在同一 ROCm 10.2 环境、同一提交下，二路 10 ms TCC_BUSY preamble 实验已经完成两轮独立确认：seed 20261223 的 8 个 target run 和 seed 20261224 的 16 个 target run 都是两个 lane 的 payload BER=0、完整两比特符号准确率=1.0，24 个 sham run 接近随机；两次 campaign 合计 3072 个 bit 决策零错误。逐 lane 位置由每个 run 的公开 preamble 重新校准，不能固定沿用旧的 26/17。完整协议、数据和边界见[10 ms 二路确认记录](docs/tcc_busy_two_lane_10ms_analysis.md)。
+
+四路扩展保留原 two-lane 文件，新增通用 `run_tcc_busy_preamble_multi_lane.py`、`analyze_tcc_busy_preamble_multi_lane.py` 和 `src/tcc_busy_preamble_multi_lane_victim.cpp`，支持 `--lanes 2|4`。四路使用 offset 0/256/512/768 四个地址、16 个四比特符号、8 KiB 对齐窗口；默认 256 个 preamble slot（每个 16-symbol 出现 16 次）和 64 个 payload slot，10 ms slot、每活跃 lane 每次 dispatch 131072 次 atomic、每 slot 40 次 dispatch。先跑 build check，再跑 10 ms 四路 pilot：
+
+```bash
+python3 scripts/run_tcc_busy_preamble_multi_lane.py --lanes 4 --build-only \
+  --device 0 --out results/tcc_busy_preamble_4lane_10ms_buildcheck
+
+python3 scripts/run_tcc_busy_preamble_multi_lane.py --lanes 4 --device 0 \
+  --runs-per-group 8 --preamble-slots 256 --payload-slots 64 \
+  --slot-ms 10 --period-us 1000 --ops-per-lane-dispatch 131072 \
+  --dispatches-per-slot 40 --max-slot-jitter-us 5000 \
+  --seed 20261225 --out results/tcc_busy_preamble_4lane_10ms_01
+```
+
+四路输出看 `preamble_payload_analysis.txt`、`preamble_split_analysis.txt` 和 `run_quality.csv`；两个 lane 的旧结果仍是当前已确认的边界，四路结果必须单独满足 held-out payload BER 和 sham 对照，不能从二路外推。
+
 ## 当前三个研究方向的进展
 
 目前三项工作进度不同。低位地址扫描 03 已完成 8/8 个独立 run：bit8 和 bit12 的 profiler ordinal 变换跨 run、跨 allocation 重复；bit9–11 会改变 profile，但没有稳定的单一 XOR 规律。该结果不是物理 TCC 编号或完整 hash 的恢复。共享 allocation 的角色反转竞争已有 8/8 run 正面机制证据；用户态 device-counting 已观察到同 UID、具备 GPU 节点访问权时另一进程的活动信号。完整分析见[低位扫描 03](docs/tcc_low_address_bits_03_analysis.md)。
