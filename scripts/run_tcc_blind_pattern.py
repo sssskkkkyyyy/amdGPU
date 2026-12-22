@@ -84,8 +84,8 @@ def main() -> int:
         parser.error("--device must be nonnegative and --runs-per-group >= 4")
     if args.slots < 8 or args.slots % 2:
         parser.error("--slots must be even and >= 8")
-    if args.slot_ms < 100 or args.period_us < 100:
-        parser.error("--slot-ms must be >= 100 and --period-us >= 100")
+    if args.slot_ms < 10 or args.period_us < 100:
+        parser.error("--slot-ms must be >= 10 and --period-us >= 100")
     if args.dispatches_per_slot <= 0:
         parser.error("--dispatches-per-slot must be positive")
     if args.gpu_event_sample_stride < 0:
@@ -105,6 +105,7 @@ def main() -> int:
     random.Random(args.seed ^ 0xB11D).shuffle(order)
     slot_seconds = args.slot_ms / 1000.0
     run_seconds = args.slots * slot_seconds
+    minimum_samples_per_slot = max(2, min(20, args.slot_ms // 3))
     plan = {
         "experiment": out_dir.name,
         "device": args.device,
@@ -122,13 +123,14 @@ def main() -> int:
         "independent_unit": "complete run; slots are repeated observations within a run",
         "slots_per_run": args.slots,
         "slot_ms": args.slot_ms,
+        "analysis_minimum_samples_per_slot": minimum_samples_per_slot,
         "fixed_dispatches_per_labeled_slot": args.dispatches_per_slot,
         "gpu_event_sample_stride": args.gpu_event_sample_stride,
         "counter_period_us": args.period_us,
         "counters": counter_names,
         "run_order": [condition["run_id"] for condition in order],
         "scheduled_measurement_seconds": run_seconds * len(conditions),
-        "classifier": "TCC_BUSY uses a frozen target_train threshold; multicounter analysis fits and evaluates each requested counter separately, without test-label threshold fitting",
+        "classifier": "Each requested counter uses a frozen target_train threshold; the TCC_BUSY-specific analyzer runs only for TCC_BUSY, and multicounter analysis reports TCC_REQ separately without test-label threshold fitting",
         "git_commit": git_commit(root),
         "limitations": [
             "Same-account process-boundary feasibility only; this does not test cross-UID access.",
@@ -309,7 +311,8 @@ def main() -> int:
         with analyze_log.open("w", encoding="utf-8") as log:
             result = subprocess.run(
                 [sys.executable, str(root / "scripts" / "analyze_tcc_blind_pattern.py"),
-                 str(out_dir)],
+                 str(out_dir), "--minimum-samples-per-slot",
+                 str(minimum_samples_per_slot)],
                 cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
         if result.returncode != 0:
             print(f"WARNING: analysis failed with exit={result.returncode}; see {analyze_log}",
@@ -330,7 +333,8 @@ def main() -> int:
     with multicounter_log.open("w", encoding="utf-8") as log:
         multicounter_result = subprocess.run(
             [sys.executable, str(root / "scripts" / "analyze_tcc_multicounter.py"),
-             str(out_dir)],
+             str(out_dir), "--minimum-samples-per-slot",
+             str(minimum_samples_per_slot)],
             cwd=root, stdout=log, stderr=subprocess.STDOUT, text=True)
     if multicounter_result.returncode != 0:
         print(f"WARNING: multicounter analysis failed with exit="

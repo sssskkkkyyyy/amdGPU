@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluate held-out TCC_BUSY active/idle symbols for short slot campaigns."""
+"""Evaluate held-out per-counter aggregate active/idle symbols for short slot campaigns."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ def percentile(values: list[float], fraction: float) -> float | None:
     return ordered[min(len(ordered) - 1, math.ceil(fraction * len(ordered)) - 1)]
 
 
-def read_run(run_dir: Path) -> tuple[dict, list[dict], list[float], list[float]]:
+def read_run(run_dir: Path, counter: str) -> tuple[dict, list[dict], list[float], list[float]]:
     metadata = json.loads((run_dir / "complete.json").read_text(encoding="utf-8"))
     with (run_dir / "schedule.csv").open(newline="", encoding="utf-8") as stream:
         schedule = [(row["label"], float(row["seconds"]))
@@ -29,7 +29,7 @@ def read_run(run_dir: Path) -> tuple[dict, list[dict], list[float], list[float]]
     calls_ms = []
     with (run_dir / "samples.csv").open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
-            if row["counter"] != "TCC_BUSY":
+            if row["counter"] != counter:
                 continue
             sample_id = int(row["sample"])
             item = samples.setdefault(sample_id, {
@@ -96,6 +96,12 @@ def main() -> int:
     if not plan_path.is_file():
         parser.error(f"missing campaign plan: {plan_path}")
     plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    counters = plan.get("counters", ["TCC_BUSY"])
+    if isinstance(counters, str):
+        counters = [name.strip() for name in counters.split(",") if name.strip()]
+    if len(counters) != 1:
+        parser.error("temporal analyzer requires exactly one requested counter")
+    counter = counters[0]
 
     run_metadata = []
     windows = []
@@ -104,7 +110,7 @@ def main() -> int:
     for run_dir in sorted(path for path in campaign.iterdir() if path.is_dir()):
         if not (run_dir / "complete.json").is_file():
             continue
-        metadata, run_windows, intervals, calls = read_run(run_dir)
+        metadata, run_windows, intervals, calls = read_run(run_dir, counter)
         run_metadata.append(metadata)
         windows.extend(run_windows)
         all_intervals.extend(intervals)
@@ -209,7 +215,7 @@ def main() -> int:
     }
     result = {
         "slot_ms": plan["slot_ms"],
-        "counter": "TCC_BUSY",
+        "counter": counter,
         "read_runs_tested": len(read_runs),
         "independent_unit": "complete run; windows are nested observations",
         "read_loro_errors": read_errors,
@@ -223,7 +229,7 @@ def main() -> int:
     (campaign / "temporal_summary.json").write_text(
         json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     lines = [
-        f"TCC_BUSY temporal-resolution analysis; slot={plan['slot_ms']} ms; requested sample period={plan.get('counter_period_us')} us.",
+        f"{counter} temporal-resolution analysis; slot={plan['slot_ms']} ms; requested sample period={plan.get('counter_period_us')} us.",
         "Feature: median of positive differences between adjacent aggregate samples in the middle 70% of each slot.",
         "Threshold evaluation: leave one complete read_t/read_s run out; train on the other read runs. Independent unit is the complete run; slots are nested observations.",
         f"Read LORO: {read_errors}/{read_test_symbols} errors; BER={read_ber}.",

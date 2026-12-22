@@ -41,6 +41,44 @@ python3 scripts/run_tcc_req_32lane.py --counter TCC_BUSY --device 0 \
 
 判读看 `analysis.txt` 和 `run_summary.csv`：每个独立 run 的地址→`VECTOR_SLOT` 校准是否 bijective、held-out payload BER、sham BER，以及对 `TCC_BUSY` 和 `TCC_REQ` 分别报告。只有 32 个 lane 都能稳定校准并按位解码，才支持 32 路并行；否则安全结论仍限于聚合单路。
 
+## TCC_REQ 10 ms 单通道优先门
+
+32 路 per-instance 是比聚合信道强得多的主张，先回到已经验证过的聚合 `TCC_BUSY` 10 ms 时间分辨率实验，只把被测 counter 换成 `TCC_REQ`，并保留单通道/聚合边界。参考实验是 `tcc_temporal_10ms_01`：64 MiB、10 ms slot、1 ms 采样、4 个 run/条件、80 slots/run；`TCC_BUSY` 的 read LORO 是 0/640 错误。
+
+第一步，先跑与参考实验同构的 TCC_REQ 时间分辨率门：
+
+```bash
+python3 scripts/run_tcc_counter_visibility.py --device 0 \
+  --runs 4 --slots 80 --slot-ms 10 --period-us 1000 \
+  --working-sets 64 --counters TCC_REQ --fast-sample --seed 20261223 \
+  --out results/tcc_req_temporal_10ms_01
+```
+
+分析脚本现在从 `plan.json` 的 `counters` 读取单个 counter，不再硬编码 `TCC_BUSY`。查看结果：
+
+```bash
+cat results/tcc_req_temporal_10ms_01/temporal_analysis.txt
+cat results/tcc_req_temporal_10ms_01/analysis.txt
+```
+
+只有 active/idle 在 10 ms slot 上能清楚区分，才进入真正的 blind 单通道 payload 测试。`run_tcc_blind_pattern.py` 已允许 10 ms slot；运行：
+
+```bash
+python3 scripts/run_tcc_blind_pattern.py --device 0 \
+  --runs-per-group 4 --slots 32 --slot-ms 10 --period-us 1000 \
+  --dispatches-per-slot 30 --gpu-event-sample-stride 0 \
+  --counters TCC_REQ --seed 20261223 \
+  --out results/tcc_req_blind_10ms_01
+```
+
+这里 `--dispatches-per-slot 30` 是把原来 1 s/3000 次按 10 ms 比例缩放；`--runs-per-group 4` 每个 group 4 个完整 run。TCC_REQ 不是 TCC_BUSY，`TCC_BUSY` 专用的 `analyze_tcc_blind_pattern.py` 会被跳过，结果看：
+
+```bash
+cat results/tcc_req_blind_10ms_01/multicounter_analysis.txt
+```
+
+在时序、采样和聚合边界都一致之前，不把 TCC_REQ 结果与 TCC_BUSY 的 10 ms 成功直接并列；TCC_REQ 在 device-counting 下的历史异常仍需作为主要解释候选。若时间分辨率门失败，应停止该线并回到聚合 TCC_BUSY，而不是继续 32-lane。
+
 ## 当前三个研究方向的进展
 
 目前三项工作进度不同。低位地址扫描 03 已完成 8/8 个独立 run：bit8 和 bit12 的 profiler ordinal 变换跨 run、跨 allocation 重复；bit9–11 会改变 profile，但没有稳定的单一 XOR 规律。该结果不是物理 TCC 编号或完整 hash 的恢复。共享 allocation 的角色反转竞争已有 8/8 run 正面机制证据；用户态 device-counting 已观察到同 UID、具备 GPU 节点访问权时另一进程的活动信号。完整分析见[低位扫描 03](docs/tcc_low_address_bits_03_analysis.md)。
