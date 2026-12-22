@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Calibrate 32 addresses in one 8 KiB MI210 allocation and test a 32-bit TCC_REQ channel."""
+"""Calibrate 32 addresses in one 8 KiB MI210 allocation and test a 32-bit TCC channel.
+
+The per-instance counter is selected with --counter (TCC_REQ or TCC_BUSY).
+"""
 
 from __future__ import annotations
 
@@ -140,11 +143,11 @@ def vector_position(row: dict[str, str]) -> int | None:
         return None
 
 
-def read_vectors(path: Path) -> tuple[dict[int, list[tuple[int, float]]], int, int]:
+def read_vectors(path: Path, counter: str) -> tuple[dict[int, list[tuple[int, float]]], int, int]:
     samples: dict[int, dict[int, tuple[int, float]]] = {}
     with path.open(newline="", encoding="utf-8") as stream:
         for row in csv.DictReader(stream):
-            if row.get("counter") != "TCC_REQ":
+            if row.get("counter") != counter:
                 continue
             try:
                 sample = int(row["sample"])
@@ -206,10 +209,11 @@ def bootstrap_median_ci(values: list[float], seed: int) -> tuple[float | None, f
 
 def analyze_run(run_dir: Path, group: str, slot_seconds: float,
                 payload_slots: int, calibration_repeats: int,
-                allocation_base: str) -> tuple[list[dict], list[dict], dict, list[dict]]:
+                allocation_base: str, counter: str) -> tuple[list[dict], list[dict], dict, list[dict]]:
     schedule = read_csv(run_dir / "schedule.csv")
     victim_rows = read_csv(run_dir / "victim.csv")
-    vectors, complete_samples, partial_samples = read_vectors(run_dir / "samples.csv")
+    vectors, complete_samples, partial_samples = read_vectors(
+        run_dir / "samples.csv", counter)
     if len(victim_rows) != len(schedule):
         raise RuntimeError(f"{run_dir.name}: victim/sample schedule row count mismatch")
     slot_vectors: list[dict[int, float | None]] = []
@@ -329,7 +333,7 @@ def analyze_run(run_dir: Path, group: str, slot_seconds: float,
                 "address_lane": lane, "address_offset_bytes": lane * 256,
                 "counter_vector_slot": ordinal if ordinal is not None else "",
                 "expected_bit": expected,
-                "tcc_req_rate_per_s": feature if feature is not None else "",
+                "counter_rate_per_s": feature if feature is not None else "",
                 "threshold_per_s": threshold if threshold is not None else "",
                 "predicted_bit": predicted if predicted is not None else "",
                 "bit_error": error if error is not None else "",
@@ -348,9 +352,10 @@ def analyze_run(run_dir: Path, group: str, slot_seconds: float,
     payload_seconds = slot_seconds * payload_slots
     correct_bits = len(decoded) - errors
     summary = {
-        "run_id": run_dir.name, "group": group,
+        "run_id": run_dir.name, "group": group, "counter": counter,
         "status": "complete", "allocation_base": allocation_base,
         "addresses": LANES, "allocation_bytes": 8192,
+        "requested_allocation_bytes": 24576,
         "address_stride_bytes": 256,
         "mapping_bijective": int(bijective),
         "mapped_address_count": len(mapping),
@@ -380,7 +385,8 @@ def analyze_run(run_dir: Path, group: str, slot_seconds: float,
         rows = [row for row in decoded if int(row["address_lane"]) == lane]
         lane_errors = sum(int(row["bit_error"]) for row in rows)
         lane_rows.append({
-            "run_id": run_dir.name, "group": group, "address_lane": lane,
+            "run_id": run_dir.name, "group": group, "counter": counter,
+            "address_lane": lane,
             "address_offset_bytes": lane * 256,
             "counter_vector_slot": mapping.get(lane, ""),
             "calibration_delta_per_s": mapping_rows[lane].get("top_delta_per_s", ""),
@@ -392,7 +398,7 @@ def analyze_run(run_dir: Path, group: str, slot_seconds: float,
 
 
 def analyze_campaign(out_dir: Path, slot_seconds: float, payload_slots: int,
-                     calibration_repeats: int, seed: int) -> None:
+                     calibration_repeats: int, seed: int, counter: str) -> None:
     all_mappings: list[dict] = []
     all_payload: list[dict] = []
     summaries: list[dict] = []
@@ -405,7 +411,7 @@ def analyze_campaign(out_dir: Path, slot_seconds: float, payload_slots: int,
         allocation_base = metadata.get("allocation_base", "")
         mappings, payload, summary, lanes = analyze_run(
             run_dir, metadata["group"], slot_seconds, payload_slots,
-            calibration_repeats, allocation_base)
+            calibration_repeats, allocation_base, counter)
         all_mappings.extend(mappings)
         all_payload.extend(payload)
         summaries.append(summary)
@@ -417,11 +423,11 @@ def analyze_campaign(out_dir: Path, slot_seconds: float, payload_slots: int,
     write_csv(out_dir / "lane_run_summary.csv", all_lanes)
 
     lines = [
-        "# 32-lane TCC_REQ channel feasibility",
+        f"# 32-lane {counter} channel feasibility",
         "",
-        "Each complete run allocated exactly 8 KiB and used 32 addresses at offsets 0, 256, ..., 7936 bytes. The same allocation was used for address calibration and payload transmission.",
-        "The monitor was a separate process sampling all 32 TCC_REQ VECTOR_SLOT records. Per-run mapping uses the strongest repeated active-minus-idle response; it is never reused across allocations.",
-        "Payload symbols are 32 balanced bits sent in parallel by one wavefront. The sham victim executes the same dispatch schedule with all memory-load masks cleared.",
+        "Each complete run requested 24 KiB and used an 8 KiB aligned window with 32 addresses at offsets 0, 256, ..., 7936 bytes. The same window was used for address calibration and payload transmission.",
+        f"The monitor was a separate process sampling all 32 {counter} VECTOR_SLOT records. Per-run mapping uses the strongest repeated active-minus-idle response; it is never reused across allocations.",
+        f"Counter under test: {counter}. Payload symbols are 32 balanced bits sent in parallel by one wavefront. The sham victim executes the same dispatch schedule with all memory-load masks cleared.",
         "A VECTOR_SLOT is a profiler record position. This experiment does not establish physical TCC identity. The profiler exclusivity/permission warning is recorded in logs but is not used as an automatic run rejection rule.",
         "",
     ]
@@ -470,12 +476,17 @@ def main() -> int:
     parser.add_argument("--dispatches-per-slot", type=int, default=64)
     parser.add_argument("--max-lateness-us", type=float, default=5000.0)
     parser.add_argument("--seed", type=int, default=20261223)
-    parser.add_argument("--out", default="results/tcc_req_32lane_01")
+    parser.add_argument("--counter", choices=("TCC_REQ", "TCC_BUSY"),
+                        default="TCC_REQ",
+                        help="per-instance TCC counter to sample")
+    parser.add_argument("--out", default=None)
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--sampler-smoke-only", action="store_true",
-                        help="build and run the TCC_REQ sampler for 5 seconds without a victim")
+                        help="build and run the selected TCC sampler for 5 seconds without a victim")
     args = parser.parse_args()
+    if args.out is None:
+        args.out = f"results/{args.counter.lower()}_32lane_01"
 
     if sum((args.plan_only, args.build_only, args.sampler_smoke_only)) > 1:
         parser.error("--plan-only, --build-only, and --sampler-smoke-only are mutually exclusive")
@@ -509,9 +520,11 @@ def main() -> int:
         "allocation_bytes": 8192,
         "address_count": LANES,
         "address_offsets_bytes": [lane * 256 for lane in range(LANES)],
-        "mapping": "Each address is probed alone in the same allocation used later for payload; map each address to the TCC_REQ VECTOR_SLOT with the largest repeated active-minus-idle rate. Require a bijection before claiming 32 lanes.",
+        "counter": args.counter,
+        "requested_allocation_bytes": 24576,
+        "mapping": f"Each address is probed alone in the same allocation used later for payload; map each address to the {args.counter} VECTOR_SLOT with the largest repeated active-minus-idle rate. Require a bijection before claiming 32 lanes.",
         "payload": "Each payload slot is one 32-bit vector; one 64-thread gfx90a wave loads the selected 32 addresses concurrently using explicit flat_load_dword glc instructions.",
-        "observer": "separate process; device-wide TCC_REQ sampler receives no schedule or payload labels",
+        "observer": f"separate process; device-wide {args.counter} sampler receives no schedule or payload labels",
         "controls": "sham performs identical fixed-count kernel dispatches with all load masks cleared",
         "runs_per_group": args.runs_per_group,
         "groups": ["target", "sham"],
@@ -532,9 +545,9 @@ def main() -> int:
     if args.plan_only:
         print(json.dumps(plan, indent=2))
         print("Build check:")
-        print("  python3 scripts/run_tcc_req_32lane.py --build-only --device 0 --out results/tcc_req_32lane_buildcheck")
+        print(f"  python3 scripts/run_tcc_req_32lane.py --counter {args.counter} --build-only --device 0 --out results/{args.counter.lower()}_32lane_buildcheck")
         print("Experiment:")
-        print("  python3 scripts/run_tcc_req_32lane.py --device 0 --runs-per-group 8 --payload-slots 128 --calibration-repeats 4 --slot-ms 50 --period-us 1000 --loads-per-lane-dispatch 128 --dispatches-per-slot 64 --seed 20261223 --out results/tcc_req_32lane_01")
+        print(f"  python3 scripts/run_tcc_req_32lane.py --counter {args.counter} --device 0 --runs-per-group 8 --payload-slots 128 --calibration-repeats 4 --slot-ms 50 --period-us 1000 --loads-per-lane-dispatch 128 --dispatches-per-slot 64 --seed 20261223 --out results/{args.counter.lower()}_32lane_01")
         return 0
     if os.name != "posix":
         print("campaign execution requires Linux; use --plan-only on this host", file=sys.stderr)
@@ -572,7 +585,7 @@ def main() -> int:
             str(monitor_bin), "--device", str(args.device),
             "--seconds", f"{smoke_seconds:.3f}",
             "--period-us", str(args.period_us),
-            "--counters", "TCC_REQ", "--fast-instances",
+            "--counters", args.counter, "--fast-instances",
             "--out", str(sample_path),
             "--ready-file", str(ready_path),
             "--start-file", str(start_path),
@@ -580,11 +593,11 @@ def main() -> int:
         write_json(out_dir / "sampler_smoke_command.json", {
             "command": monitor_cmd, "victim_started": False,
             "duration_seconds": smoke_seconds,
-            "counter": "TCC_REQ", "git_commit": git_commit(),
+            "counter": args.counter, "git_commit": git_commit(),
         })
         start_path.write_text(f"{time.time() + 2.0:.9f}\n", encoding="utf-8")
         monitor_env = os.environ.copy()
-        monitor_env["TCC_COUNTERS"] = "TCC_REQ"
+        monitor_env["TCC_COUNTERS"] = args.counter
         try:
             with (out_dir / "sampler_smoke.log").open("w", encoding="utf-8") as log:
                 result = subprocess.run(monitor_cmd, cwd=out_dir, stdout=log,
@@ -635,7 +648,7 @@ def main() -> int:
                 str(monitor_bin), "--device", str(args.device),
                 "--seconds", f"{monitor_seconds:.6f}",
                 "--period-us", str(args.period_us),
-                "--counters", "TCC_REQ", "--fast-instances",
+                "--counters", args.counter, "--fast-instances",
                 "--out", str(run_dir / "samples.csv"),
                 "--ready-file", str(monitor_ready),
                 "--start-file", str(start_path),
@@ -660,11 +673,11 @@ def main() -> int:
                 with (run_dir / "monitor.log").open("w", encoding="utf-8") as monitor_log, \
                      (run_dir / "victim.log").open("w", encoding="utf-8") as victim_log:
                     monitor_env = os.environ.copy()
-                    monitor_env["TCC_COUNTERS"] = "TCC_REQ"
+                    monitor_env["TCC_COUNTERS"] = args.counter
                     monitor = subprocess.Popen(
                         monitor_cmd, cwd=run_dir, stdout=monitor_log,
                         stderr=subprocess.STDOUT, env=monitor_env)
-                    wait_ready(monitor_ready, monitor, 120, "TCC_REQ sampler")
+                    wait_ready(monitor_ready, monitor, 120, f"{args.counter} sampler")
                     victim = subprocess.Popen(
                         victim_cmd, cwd=run_dir, stdout=victim_log,
                         stderr=subprocess.STDOUT)
@@ -707,10 +720,11 @@ def main() -> int:
                     raise RuntimeError(
                         f"{run_id}: slot start drift {max_begin_drift_us:.1f} us exceeds limit")
                 result = {
-                    "run_id": run_id, "group": group, "status": "complete",
+                    "run_id": run_id, "group": group, "counter": args.counter, "status": "complete",
                     "start_epoch": start_epoch, "allocation_base": allocation_base,
                     "allocation_bytes": 8192,
                     "addresses": LANES, "address_stride_bytes": 256,
+                    "requested_allocation_bytes": 24576,
                     "calibration_repeats": args.calibration_repeats,
                     "payload_slots": args.payload_slots,
                     "slot_seconds": slot_seconds,
@@ -737,7 +751,7 @@ def main() -> int:
 
     try:
         analyze_campaign(out_dir, slot_seconds, args.payload_slots,
-                         args.calibration_repeats, args.seed)
+                         args.calibration_repeats, args.seed, args.counter)
     except Exception as exc:
         write_json(out_dir / "analysis_failed.json", {"error": str(exc)})
         archive_path = archive(out_dir)
@@ -746,6 +760,7 @@ def main() -> int:
     write_json(out_dir / "complete.json", {
         "status": "complete", "completed_runs": len(completed),
         "expected_runs": len(order), "groups": ["target", "sham"],
+        "counter": args.counter,
         "git_commit": git_commit(),
     })
     archive_path = archive(out_dir)

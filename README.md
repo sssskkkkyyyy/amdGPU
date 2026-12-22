@@ -6,6 +6,41 @@
 
 本地维护代码，通过 Git 同步到 Linux ROCm 服务器运行。仓库原有 H2D/D2H 传输隔离实验，并新增 MI210 CDNA2 TCC/L2 地址偏移争用筛查。硬件访问和时间测量均在服务器进行。
 
+## 32 路 per-instance TCC_REQ / TCC_BUSY 可行性门
+
+已证明的是聚合 `TCC_BUSY` 跨进程信号（1 bit/s blind pattern，以及 2 bit/s active/idle）。`TCC_REQ` 在 device-counting 下的历史结果与 `TCC_READ` 几乎相同且数值异常，不能直接当作请求级计数器。现在用同一个 8 KiB 对齐、32 地址 victim 分别测试两个 per-instance 计数器，判断能否从“聚合单路”推进到“32 路并行”。
+
+`scripts/run_tcc_req_32lane.py` 现在支持：
+
+    --counter TCC_REQ
+    --counter TCC_BUSY
+
+两种计数器都用同一个 `build/tcc_device_counter_probe` 接收端和 `--fast-instances`，读取 32 个 `VECTOR_SLOT`；目标地址窗口为 8 KiB 对齐，实际申请 24 KiB 后取对齐窗口。先做 sampler smoke：
+
+```bash
+python3 scripts/run_tcc_req_32lane.py --counter TCC_REQ --sampler-smoke-only \
+  --device 0 --out results/tcc_req_smoke
+python3 scripts/run_tcc_req_32lane.py --counter TCC_BUSY --sampler-smoke-only \
+  --device 0 --out results/tcc_busy_smoke
+```
+
+再分别运行完整 campaign：
+
+```bash
+python3 scripts/run_tcc_req_32lane.py --counter TCC_REQ --device 0 \
+  --runs-per-group 8 --payload-slots 128 --calibration-repeats 4 \
+  --slot-ms 50 --period-us 1000 --loads-per-lane-dispatch 128 \
+  --dispatches-per-slot 64 --seed 20261223 \
+  --out results/tcc_req_32lane_02
+python3 scripts/run_tcc_req_32lane.py --counter TCC_BUSY --device 0 \
+  --runs-per-group 8 --payload-slots 128 --calibration-repeats 4 \
+  --slot-ms 50 --period-us 1000 --loads-per-lane-dispatch 128 \
+  --dispatches-per-slot 64 --seed 20261223 \
+  --out results/tcc_busy_32lane_01
+```
+
+判读看 `analysis.txt` 和 `run_summary.csv`：每个独立 run 的地址→`VECTOR_SLOT` 校准是否 bijective、held-out payload BER、sham BER，以及对 `TCC_BUSY` 和 `TCC_REQ` 分别报告。只有 32 个 lane 都能稳定校准并按位解码，才支持 32 路并行；否则安全结论仍限于聚合单路。
+
 ## 当前三个研究方向的进展
 
 目前三项工作进度不同。低位地址扫描 03 已完成 8/8 个独立 run：bit8 和 bit12 的 profiler ordinal 变换跨 run、跨 allocation 重复；bit9–11 会改变 profile，但没有稳定的单一 XOR 规律。该结果不是物理 TCC 编号或完整 hash 的恢复。共享 allocation 的角色反转竞争已有 8/8 run 正面机制证据；用户态 device-counting 已观察到同 UID、具备 GPU 节点访问权时另一进程的活动信号。完整分析见[低位扫描 03](docs/tcc_low_address_bits_03_analysis.md)。

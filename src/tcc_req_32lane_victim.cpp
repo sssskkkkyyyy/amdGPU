@@ -16,6 +16,7 @@ namespace {
 constexpr unsigned int kLaneCount = 32;
 constexpr unsigned int kWaveThreads = 64;  // gfx90a wavefront width
 constexpr size_t kAllocationBytes = 8192;
+constexpr size_t kRequestedBytes = 3 * kAllocationBytes;
 
 struct Slot {
   std::string phase;
@@ -153,31 +154,37 @@ int main(int argc, char** argv) {
   }
   if (!hip_ok(hipSetDevice(device), "hipSetDevice")) return 3;
 
-  uint32_t* target = nullptr;
-  if (!hip_ok(hipMalloc(&target, kAllocationBytes), "hipMalloc 8 KiB") ||
-      !hip_ok(hipMemset(target, 0x5a, kAllocationBytes), "initialize target") ||
+  uint32_t* allocation = nullptr;
+  if (!hip_ok(hipMalloc(&allocation, kRequestedBytes), "hipMalloc 24 KiB") ||
+      !hip_ok(hipMemset(allocation, 0x5a, kRequestedBytes), "initialize allocation") ||
       !hip_ok(hipDeviceSynchronize(), "synchronize initialization"))
     return 3;
-  const uintptr_t base = reinterpret_cast<uintptr_t>(target);
-  if ((base & 255u) != 0) {
-    std::fprintf(stderr, "ERROR: HIP allocation base is not 256-byte aligned\n");
-    (void)hipFree(target);
+  const uintptr_t raw_base = reinterpret_cast<uintptr_t>(allocation);
+  const uintptr_t aligned = (raw_base + kAllocationBytes - 1) & ~(kAllocationBytes - 1);
+  if (aligned + kAllocationBytes > raw_base + kRequestedBytes) {
+    std::fprintf(stderr, "ERROR: cannot align an 8 KiB window in allocation\n");
+    (void)hipFree(allocation);
     return 3;
   }
+  uint32_t* target = reinterpret_cast<uint32_t*>(aligned);
+  if (!hip_ok(hipMemset(target, 0x5a, kAllocationBytes), "initialize 8 KiB window") ||
+      !hip_ok(hipDeviceSynchronize(), "synchronize window initialization"))
+    return 3;
+  const uintptr_t base = aligned;
 
   // Warm up the exact kernel before the observer's scheduled capture.
   hipLaunchKernelGGL(load_selected_addresses, dim3(1), dim3(kWaveThreads),
                      0, 0, target, 0u, loads_per_lane);
   if (!hip_ok(hipGetLastError(), "warm up load kernel") ||
       !hip_ok(hipDeviceSynchronize(), "synchronize warm up")) {
-    (void)hipFree(target);
+    (void)hipFree(allocation);
     return 3;
   }
 
   std::ofstream ready(argv[5]);
   if (!ready) {
     std::fprintf(stderr, "ERROR: cannot create ready file\n");
-    (void)hipFree(target);
+    (void)hipFree(allocation);
     return 4;
   }
   ready << "ready\n";
@@ -188,7 +195,7 @@ int main(int argc, char** argv) {
   std::ofstream log(argv[6], std::ios::out | std::ios::trunc);
   if (!log) {
     std::fprintf(stderr, "ERROR: cannot open victim log\n");
-    (void)hipFree(target);
+    (void)hipFree(allocation);
     return 4;
   }
   log << "slot,phase,lane,replicate,symbol,mask,begin_epoch_ns,end_epoch_ns,"
@@ -214,7 +221,7 @@ int main(int argc, char** argv) {
                          0, 0, target, mask, loads_per_lane);
       if (!hip_ok(hipGetLastError(), "launch load_selected_addresses") ||
           !hip_ok(hipDeviceSynchronize(), "synchronize load_selected_addresses")) {
-        (void)hipFree(target);
+        (void)hipFree(allocation);
         return 5;
       }
     }
@@ -233,13 +240,13 @@ int main(int argc, char** argv) {
       std::fprintf(stderr,
                    "ERROR: slot %zu overran by %.3f us (limit %.3f us)\n",
                    slot_index, lateness_us, max_lateness_us);
-      (void)hipFree(target);
+      (void)hipFree(allocation);
       return 9;
     }
     slot_start = slot_end;
   }
 
-  if (!hip_ok(hipFree(target), "hipFree target")) return 6;
+  if (!hip_ok(hipFree(allocation), "hipFree allocation")) return 6;
   std::fprintf(stderr, "status=complete mode=%s slots=%zu\n",
                mode.c_str(), slots.size());
   return 0;
