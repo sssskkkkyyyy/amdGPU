@@ -1,5 +1,4 @@
 #include <hip/hip_runtime.h>
-#include <hsa/hsa.h>
 
 #include <rocprofiler-sdk/agent.h>
 #include <rocprofiler-sdk/buffer.h>
@@ -478,39 +477,6 @@ int main(int argc, char** argv) {
   meta << "\n";
   meta.flush();
 
-  // Device counting requires an initialized HSA runtime. HIP device
-  // enumeration alone did not make ROCprofiler's context startup succeed on
-  // the server's ROCm Core SDK, so initialize ROCr explicitly as well.
-  const hsa_status_t hsa_init_status = hsa_init();
-  if (hsa_init_status != HSA_STATUS_SUCCESS) {
-    std::fprintf(stderr, "ERROR: hsa_init before sampler initialization: status=%d\n",
-                 static_cast<int>(hsa_init_status));
-    return 4;
-  }
-  std::fprintf(stderr, "HSA_INIT status=success\n");
-
-  const hipError_t hip_init_status = hipInit(0);
-  if (hip_init_status != hipSuccess) {
-    std::fprintf(stderr, "ERROR: hipInit before sampler initialization: %s\n",
-                 hipGetErrorString(hip_init_status));
-    return 4;
-  }
-  int visible_gpu_count = 0;
-  const hipError_t device_count_status = hipGetDeviceCount(&visible_gpu_count);
-  if (device_count_status != hipSuccess || device >= visible_gpu_count) {
-    std::fprintf(stderr,
-                 "ERROR: HIP device enumeration before sampler initialization failed: "
-                 "status=%s visible_gpus=%d requested_device=%d\n",
-                 hipGetErrorString(device_count_status), visible_gpu_count, device);
-    return 4;
-  }
-  const hipError_t hip_status = hipSetDevice(device);
-  if (hip_status != hipSuccess) {
-    std::fprintf(stderr, "ERROR: hipSetDevice(%d) before sampler initialization: %s\n",
-                 device, hipGetErrorString(hip_status));
-    return 4;
-  }
-
   const auto configured = rocprofiler_force_configure(&rocprofiler_configure);
   if (!g_tool_initialized || !g_context_started) {
     std::fprintf(stderr, "ERROR: device counter tool initialization failed, "
@@ -523,6 +489,12 @@ int main(int argc, char** argv) {
                  "WARNING: force-configure returned status=%d after the "
                  "device counter context started; continuing\n",
                  static_cast<int>(configured));
+  }
+  const hipError_t hip_status = hipSetDevice(device);
+  if (hip_status != hipSuccess) {
+    std::fprintf(stderr, "ERROR: hipSetDevice(%d): %s\n", device,
+                 hipGetErrorString(hip_status));
+    return 4;
   }
   std::vector<WorkSlot> work_slots;
   uint32_t* local_input = nullptr;
