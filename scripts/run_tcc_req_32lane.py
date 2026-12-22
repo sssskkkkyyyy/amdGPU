@@ -474,7 +474,8 @@ def main() -> int:
     parser.add_argument("--period-us", type=int, default=1000)
     parser.add_argument("--loads-per-lane-dispatch", type=int, default=128)
     parser.add_argument("--dispatches-per-slot", type=int, default=64)
-    parser.add_argument("--max-lateness-us", type=float, default=5000.0)
+    parser.add_argument("--max-lateness-us", type=float, default=5000.0,
+                        help="absolute slot start/end timing tolerance; values above 5000 are exploratory and weaken the timing gate")
     parser.add_argument("--seed", type=int, default=20261223)
     parser.add_argument("--counter", choices=("TCC_REQ", "TCC_BUSY"),
                         default="TCC_REQ",
@@ -503,8 +504,8 @@ def main() -> int:
         parser.error("--loads-per-lane-dispatch must be in 1..4096")
     if not (1 <= args.dispatches_per_slot <= 10000):
         parser.error("--dispatches-per-slot must be in 1..10000")
-    if not (0 < args.max_lateness_us <= 5000):
-        parser.error("--max-lateness-us must be in (0, 5000]")
+    if not (0 < args.max_lateness_us <= 25000):
+        parser.error("--max-lateness-us must be in (0, 25000]")
 
     root = ROOT
     out_dir = Path(args.out).resolve()
