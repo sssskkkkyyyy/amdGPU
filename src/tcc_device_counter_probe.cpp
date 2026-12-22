@@ -477,6 +477,17 @@ int main(int argc, char** argv) {
   meta << "\n";
   meta.flush();
 
+  // ROCprofiler-SDK 1.x requires HSA to be loaded before a device-counting
+  // context is started. Initialize the HIP/HSA runtime before force-configure;
+  // this is late-start profiling, supported by the ROCm Core SDK in use on the
+  // MI210 server.
+  const hipError_t hip_status = hipSetDevice(device);
+  if (hip_status != hipSuccess) {
+    std::fprintf(stderr, "ERROR: hipSetDevice(%d) before sampler initialization: %s\n",
+                 device, hipGetErrorString(hip_status));
+    return 4;
+  }
+
   const auto configured = rocprofiler_force_configure(&rocprofiler_configure);
   if (!g_tool_initialized || !g_context_started) {
     std::fprintf(stderr, "ERROR: device counter tool initialization failed, "
@@ -490,13 +501,6 @@ int main(int argc, char** argv) {
                  "device counter context started; continuing\n",
                  static_cast<int>(configured));
   }
-  const hipError_t hip_status = hipSetDevice(device);
-  if (hip_status != hipSuccess) {
-    std::fprintf(stderr, "ERROR: hipSetDevice(%d): %s\n", device,
-                 hipGetErrorString(hip_status));
-    return 4;
-  }
-
   std::vector<WorkSlot> work_slots;
   uint32_t* local_input = nullptr;
   uint64_t* local_partial = nullptr;
