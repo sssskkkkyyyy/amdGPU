@@ -38,7 +38,7 @@ def build(out_dir: Path, hipcc: Path) -> Path:
     binary = out_dir / "tcc_device_counter_probe"
     command = [str(hipcc), "-O2", "-std=c++17",
                str(ROOT / "src" / "tcc_device_counter_probe.cpp"),
-               "-lrocprofiler-sdk", "-o", str(binary)]
+               "-lrocprofiler-sdk", "-lhsa-runtime64", "-o", str(binary)]
     with (out_dir / "build.log").open("w", encoding="utf-8") as log:
         log.write("$ " + " ".join(command) + "\n")
         log.flush()

@@ -105,7 +105,7 @@ def main() -> int:
         source = Path(__file__).resolve().parents[1] / "src" / "tcc_counter_inventory.cpp"
         binary = output / "tcc_counter_inventory"
         build_command = [hipcc, "-O2", "-std=c++17", str(source),
-                         "-lrocprofiler-sdk", "-o", str(binary)]
+                         "-lrocprofiler-sdk", "-lhsa-runtime64", "-o", str(binary)]
         build_result = run_command(build_command, timeout=180)
         build_result["stage"] = "sdk_api_build"
         attempts.append(build_result)

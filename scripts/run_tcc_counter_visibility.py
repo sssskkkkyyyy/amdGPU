@@ -117,7 +117,7 @@ def build(root: Path, hipcc: Path, out_dir: Path) -> tuple[Path, Path]:
     commands = [
         [str(hipcc), "-O2", "-std=c++17",
          str(root / "src" / "tcc_device_counter_probe.cpp"),
-         "-lrocprofiler-sdk", "-o", str(monitor)],
+         "-lrocprofiler-sdk", "-lhsa-runtime64", "-o", str(monitor)],
         [str(hipcc), "-O2", "-std=c++17",
          str(root / "src" / "tcc_counter_victim.cpp"),
          "-o", str(victim)],
