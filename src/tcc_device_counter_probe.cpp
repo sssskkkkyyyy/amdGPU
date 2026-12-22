@@ -478,9 +478,24 @@ int main(int argc, char** argv) {
   meta.flush();
 
   // ROCprofiler-SDK 1.x requires HSA to be loaded before a device-counting
-  // context is started. Initialize the HIP/HSA runtime before force-configure;
-  // this is late-start profiling, supported by the ROCm Core SDK in use on the
-  // MI210 server.
+  // context is started. Explicitly initialize HIP and enumerate/select a GPU
+  // before force-configure; hipSetDevice alone was insufficient on the
+  // server's ROCm Core SDK. Late-start profiling is supported by ROCm 7+.
+  const hipError_t hip_init_status = hipInit(0);
+  if (hip_init_status != hipSuccess) {
+    std::fprintf(stderr, "ERROR: hipInit before sampler initialization: %s\n",
+                 hipGetErrorString(hip_init_status));
+    return 4;
+  }
+  int visible_gpu_count = 0;
+  const hipError_t device_count_status = hipGetDeviceCount(&visible_gpu_count);
+  if (device_count_status != hipSuccess || device >= visible_gpu_count) {
+    std::fprintf(stderr,
+                 "ERROR: HIP device enumeration before sampler initialization failed: "
+                 "status=%s visible_gpus=%d requested_device=%d\n",
+                 hipGetErrorString(device_count_status), visible_gpu_count, device);
+    return 4;
+  }
   const hipError_t hip_status = hipSetDevice(device);
   if (hip_status != hipSuccess) {
     std::fprintf(stderr, "ERROR: hipSetDevice(%d) before sampler initialization: %s\n",
