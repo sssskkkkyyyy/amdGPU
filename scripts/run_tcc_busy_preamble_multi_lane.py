@@ -238,13 +238,15 @@ def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
                 f"slot timing invalid: max_begin_drift={max_abs_begin_drift_us:.3f} us, "
                 f"max_lateness={max_slot_lateness_us:.3f} us, "
                 f"limit={max_slot_jitter_us:.3f} us")
-        symbols = symbols_for_lanes(lanes)
+        symbol_counts = (
+            {symbol: labels.count(symbol) for symbol in symbols_for_lanes(lanes)}
+            if lanes <= 4 else None)
         run_result = {
             "run_id": run_dir.name, "group": group, "status": "complete",
             "lanes": lanes,
             "start_epoch": start_epoch, "scheduled_seconds": seconds,
             "slots": len(labels),
-            "symbol_counts": {symbol: labels.count(symbol) for symbol in symbols},
+            "symbol_counts": symbol_counts,
             "sample_count": sample_count,
             "vector_slots_per_sample": 32,
             "dispatches_per_target_slot": dispatches_per_slot,

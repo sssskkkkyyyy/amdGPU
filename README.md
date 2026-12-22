@@ -79,24 +79,26 @@ cat results/tcc_req_blind_10ms_01/multicounter_analysis.txt
 
 在时序、采样和聚合边界都一致之前，不把 TCC_REQ 结果与 TCC_BUSY 的 10 ms 成功直接并列；TCC_REQ 在 device-counting 下的历史异常仍需作为主要解释候选。若时间分辨率门失败，应停止该线并回到聚合 TCC_BUSY，而不是继续 32-lane。
 
-## 10 ms 二路 TCC_BUSY 已确认，四路 preamble 扩展
+## 10 ms 二路、四路 TCC_BUSY 已确认；32 路 one-hot 试点
 
-在同一 ROCm 10.2 环境、同一提交下，二路 10 ms TCC_BUSY preamble 实验已经完成两轮独立确认：seed 20261223 的 8 个 target run 和 seed 20261224 的 16 个 target run 都是两个 lane 的 payload BER=0、完整两比特符号准确率=1.0，24 个 sham run 接近随机；两次 campaign 合计 3072 个 bit 决策零错误。逐 lane 位置由每个 run 的公开 preamble 重新校准，不能固定沿用旧的 26/17。完整协议、数据和边界见[10 ms 二路确认记录](docs/tcc_busy_two_lane_10ms_analysis.md)。
+二路 10 ms TCC_BUSY preamble 已完成两轮独立确认：seed 20261223 的 8 个 target run 和 seed 20261224 的 16 个 target run，两个 lane 的 payload BER=0、完整两比特符号准确率=1.0，24 个 sham run 接近随机，合计 3072 个 bit 决策零错误。逐 lane 位置由每个 run 的公开 preamble 重新校准，不能固定沿用旧的 26/17。完整记录见[二路确认](docs/tcc_busy_two_lane_10ms_analysis.md)。
 
-四路扩展保留原 two-lane 文件，新增通用 `run_tcc_busy_preamble_multi_lane.py`、`analyze_tcc_busy_preamble_multi_lane.py` 和 `src/tcc_busy_preamble_multi_lane_victim.cpp`，支持 `--lanes 2|4`。四路使用 offset 0/256/512/768 四个地址、16 个四比特符号、8 KiB 对齐窗口；默认 256 个 preamble slot（每个 16-symbol 出现 16 次）和 64 个 payload slot，10 ms slot、每活跃 lane 每次 dispatch 131072 次 atomic、每 slot 40 次 dispatch。先跑 build check，再跑 10 ms 四路 pilot：
+四路 10 ms 首轮也成功：8 个 target run 的四个 lane payload BER 都为 0，完整四比特符号准确率 1.0；8 个 sham run 的中位 lane BER 约 0.48-0.53，完整符号准确率 0.0476（随机 0.0625）；16 个 run 全部 timing valid、无 partial vector、无 counter reset。每次 run 每个 lane 有 63 个有效 payload symbol，合计 2016 个 bit 决策全对；split preamble 的 discovery 前缀在 target_r01 的 lane2 未拟合，但完整 preamble 解码在该 run 仍正确选出四路。完整记录见[四路 4lane 记录](docs/tcc_busy_four_lane_10ms_analysis.md)。四路目前只有这一个 seed，还需要独立确认。
+
+32 路不能再用 2^32 个符号的完整 preamble。新增的 32 路 one-hot 版本为每个 lane 重复 16 次“仅本 lane active”与 16 次全零校准，共 528 个 preamble slot，再解 64 个按 lane 分别平衡的随机 32-bit payload slot。为保持总 atomic 工作接近四路的 40-dispatch 设置，32 路默认每 slot 只做 5 次 dispatch、每 lane 每 dispatch 131072 次 atomic：总平均工作相近，但单 lane dose 是四路的 1/8，所以若结果阴性需区分 lane 数和 dose。命令先 build、再运行：
 
 ```bash
-python3 scripts/run_tcc_busy_preamble_multi_lane.py --lanes 4 --build-only \
-  --device 0 --out results/tcc_busy_preamble_4lane_10ms_buildcheck
+python3 scripts/run_tcc_busy_preamble_32lane.py --lanes 32 --build-only \
+  --device 0 --out results/tcc_busy_preamble_32lane_10ms_buildcheck
 
-python3 scripts/run_tcc_busy_preamble_multi_lane.py --lanes 4 --device 0 \
-  --runs-per-group 8 --preamble-slots 256 --payload-slots 64 \
+python3 scripts/run_tcc_busy_preamble_32lane.py --lanes 32 --device 0 \
+  --runs-per-group 8 --preamble-repeats 16 --payload-slots 64 \
   --slot-ms 10 --period-us 1000 --ops-per-lane-dispatch 131072 \
-  --dispatches-per-slot 40 --max-slot-jitter-us 5000 \
-  --seed 20261225 --out results/tcc_busy_preamble_4lane_10ms_01
+  --dispatches-per-slot 5 --max-slot-jitter-us 5000 \
+  --seed 20261226 --out results/tcc_busy_preamble_32lane_10ms_01
 ```
 
-四路输出看 `preamble_payload_analysis.txt`、`preamble_split_analysis.txt` 和 `run_quality.csv`；两个 lane 的旧结果仍是当前已确认的边界，四路结果必须单独满足 held-out payload BER 和 sham 对照，不能从二路外推。
+四路和 32 路共用的通用分析器会报告 `lane0..lane31` 的 payload BER、`positions_bijective`（每个 run 选出的位置是否覆盖不同 lane）、32-bit 完整符号准确率（随机基线 2^-32）和 sham 对照；结果看 `preamble_payload_analysis.txt`、`preamble_split_analysis.txt` 和 `run_quality.csv`。32 路仍只是待验证试点，不能从二路/四路外推。
 
 ## 当前三个研究方向的进展
 

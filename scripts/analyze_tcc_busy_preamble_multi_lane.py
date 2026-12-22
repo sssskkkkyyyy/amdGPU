@@ -214,6 +214,11 @@ def decode_runs(rows: list[dict], lanes: int) -> list[dict]:
             "payload_slots": sum(item["phase"] == "payload"
                                   for item in slots.values()),
         }
+        selected_positions = [fits[lane]["position"] if fits[lane] else None
+                              for lane in range(lanes)]
+        result["selected_positions_bijective"] = (
+            all(position is not None for position in selected_positions) and
+            len(set(selected_positions)) == lanes)
         slot_predictions: dict[int, dict[int, int]] = {}
         for lane in range(lanes):
             fit = fits[lane]
@@ -279,6 +284,11 @@ def split_calibration_decode(rows: list[dict], lanes: int,
         result = {"run_id": run_id, "group": group, "lanes": lanes,
                   "discovery_slots": discovery_slots,
                   "confirmation_slots": preamble_slots - discovery_slots}
+        selected_positions = [fits[lane]["position"] if fits[lane] else None
+                              for lane in range(lanes)]
+        result["selected_positions_bijective"] = (
+            all(position is not None for position in selected_positions) and
+            len(set(selected_positions)) == lanes)
         predictions: dict[int, dict[int, int]] = {}
         for lane in range(lanes):
             fit = fits[lane]
@@ -373,8 +383,11 @@ def report_lines(rows: list[dict], lanes: int) -> list[str]:
         lane_text = "; ".join(
             f"lane{lane}={common.median(ber_values[lane])} CI95={ci_values[lane]}"
             for lane in range(lanes))
+        bijective = sum(bool(row.get("selected_positions_bijective"))
+                         for row in subset)
         lines.append(
-            f"- {group}: runs={len(subset)}, median payload BER {lane_text}; "
+            f"- {group}: runs={len(subset)}, positions_bijective={bijective}/{len(subset)}, "
+            f"median payload BER {lane_text}; "
             f"median exact {lanes}-bit accuracy={common.median(accuracy)} "
             f"CI95={ci_accuracy}; selected positions " +
             ", ".join(f"lane{lane}={positions[lane]}" for lane in range(lanes)) + ".")
@@ -438,8 +451,8 @@ def main() -> int:
         lanes = infer_lanes(plan)
     except ValueError as exc:
         parser.error(str(exc))
-    if lanes not in (2, 4):
-        parser.error("this analyzer supports 2 or 4 lanes")
+    if lanes < 2 or lanes > 32:
+        parser.error("this analyzer supports 2..32 lanes")
     preamble_slots = int(plan["preamble_slots"])
     if preamble_slots < 2:
         parser.error("preamble_slots must be at least 2")
