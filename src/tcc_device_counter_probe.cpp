@@ -1,4 +1,5 @@
 #include <hip/hip_runtime.h>
+#include <hsa/hsa.h>
 
 #include <rocprofiler-sdk/agent.h>
 #include <rocprofiler-sdk/buffer.h>
@@ -206,10 +207,8 @@ int tool_initialize(rocprofiler_client_finalize_t, void*) {
                         nullptr),
                     "configure device counting"))
     return 1;
-  if (!check_status(rocprofiler_start_context(g_context), "start context"))
-    return 1;
-  g_context_started = true;
-  if (!check_status(g_device_profile_status, "set device profile")) return 1;
+  // The context is started by main() after HSA/HIP initialization.  Starting
+  // it here fails with "HSA is loaded" status 22 on ROCm 10.x.
   std::fprintf(stderr, "device_counter_ready device=%d selected=",
                g_device_ordinal);
   bool first = true;
@@ -478,7 +477,7 @@ int main(int argc, char** argv) {
   meta.flush();
 
   const auto configured = rocprofiler_force_configure(&rocprofiler_configure);
-  if (!g_tool_initialized || !g_context_started) {
+  if (!g_tool_initialized) {
     std::fprintf(stderr, "ERROR: device counter tool initialization failed, "
                          "status=%d detail=%s\n",
                  static_cast<int>(configured), g_init_error.c_str());
@@ -486,9 +485,33 @@ int main(int argc, char** argv) {
   }
   if (configured != ROCPROFILER_STATUS_SUCCESS) {
     std::fprintf(stderr,
-                 "WARNING: force-configure returned status=%d after the "
-                 "device counter context started; continuing\n",
+                 "WARNING: force-configure returned status=%d; continuing\n",
                  static_cast<int>(configured));
+  }
+
+  // Load HSA/HIP only after force-configure has registered the tool.  Starting
+  // the device-counting context before this point fails with status 22 on
+  // ROCm 10.x; starting it before force-configure fails to register the tool.
+  const hsa_status_t hsa_init_status = hsa_init();
+  if (hsa_init_status != HSA_STATUS_SUCCESS) {
+    std::fprintf(stderr, "ERROR: hsa_init after force-configure: status=%d\n",
+                 static_cast<int>(hsa_init_status));
+    return 4;
+  }
+  const hipError_t hip_init_status = hipInit(0);
+  if (hip_init_status != hipSuccess) {
+    std::fprintf(stderr, "ERROR: hipInit after force-configure: %s\n",
+                 hipGetErrorString(hip_init_status));
+    return 4;
+  }
+  int visible_gpu_count = 0;
+  const hipError_t device_count_status = hipGetDeviceCount(&visible_gpu_count);
+  if (device_count_status != hipSuccess || device >= visible_gpu_count) {
+    std::fprintf(stderr,
+                 "ERROR: HIP device enumeration after force-configure failed: "
+                 "status=%s visible_gpus=%d requested_device=%d\n",
+                 hipGetErrorString(device_count_status), visible_gpu_count, device);
+    return 4;
   }
   const hipError_t hip_status = hipSetDevice(device);
   if (hip_status != hipSuccess) {
@@ -496,6 +519,10 @@ int main(int argc, char** argv) {
                  hipGetErrorString(hip_status));
     return 4;
   }
+  if (!check_status(rocprofiler_start_context(g_context), "start context"))
+    return 3;
+  g_context_started = true;
+  if (!check_status(g_device_profile_status, "set device profile")) return 3;
   std::vector<WorkSlot> work_slots;
   uint32_t* local_input = nullptr;
   uint64_t* local_partial = nullptr;
