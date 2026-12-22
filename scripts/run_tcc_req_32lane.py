@@ -63,7 +63,7 @@ def build(out_dir: Path) -> tuple[Path, Path]:
     commands = [
         [str(hipcc), "-O2", "-std=c++17",
          str(ROOT / "src" / "tcc_device_counter_probe.cpp"),
-         "-lrocprofiler-sdk", "-o", str(monitor)],
+         "-lrocprofiler-sdk", "-lhsa-runtime64", "-o", str(monitor)],
         [str(hipcc), "-O2", "-std=c++17",
          str(ROOT / "src" / "tcc_req_32lane_victim.cpp"), "-o", str(victim)],
     ]
@@ -473,7 +473,12 @@ def main() -> int:
     parser.add_argument("--out", default="results/tcc_req_32lane_01")
     parser.add_argument("--plan-only", action="store_true")
     parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--sampler-smoke-only", action="store_true",
+                        help="build and run the TCC_REQ sampler for 5 seconds without a victim")
     args = parser.parse_args()
+
+    if sum((args.plan_only, args.build_only, args.sampler_smoke_only)) > 1:
+        parser.error("--plan-only, --build-only, and --sampler-smoke-only are mutually exclusive")
 
     if args.device < 0 or args.runs_per_group < 2:
         parser.error("--device must be nonnegative and --runs-per-group >= 2")
@@ -558,6 +563,53 @@ def main() -> int:
             "status": "build_complete", "git_commit": git_commit()})
         print(f"BUILD_COMPLETE: {out_dir / 'build.log'}")
         return 0
+    if args.sampler_smoke_only:
+        smoke_seconds = 5.0
+        ready_path = out_dir / "sampler.ready"
+        start_path = out_dir / "start_at.txt"
+        sample_path = out_dir / "samples.csv"
+        monitor_cmd = [
+            str(monitor_bin), "--device", str(args.device),
+            "--seconds", f"{smoke_seconds:.3f}",
+            "--period-us", str(args.period_us),
+            "--counters", "TCC_REQ", "--fast-instances",
+            "--out", str(sample_path),
+            "--ready-file", str(ready_path),
+            "--start-file", str(start_path),
+        ]
+        write_json(out_dir / "sampler_smoke_command.json", {
+            "command": monitor_cmd, "victim_started": False,
+            "duration_seconds": smoke_seconds,
+            "counter": "TCC_REQ", "git_commit": git_commit(),
+        })
+        start_path.write_text(f"{time.time() + 2.0:.9f}\n", encoding="utf-8")
+        monitor_env = os.environ.copy()
+        monitor_env["TCC_COUNTERS"] = "TCC_REQ"
+        try:
+            with (out_dir / "sampler_smoke.log").open("w", encoding="utf-8") as log:
+                result = subprocess.run(monitor_cmd, cwd=out_dir, stdout=log,
+                                        stderr=subprocess.STDOUT,
+                                        env=monitor_env, timeout=30)
+            if result.returncode != 0:
+                raise RuntimeError(f"sampler exited {result.returncode}")
+            sample_rows = read_csv(sample_path) if sample_path.exists() else []
+            if len(sample_rows) == 0:
+                raise RuntimeError("sampler exited successfully but produced no samples")
+            write_json(out_dir / "complete.json", {
+                "status": "sampler_smoke_complete", "samples": len(sample_rows),
+                "victim_started": False, "git_commit": git_commit(),
+            })
+            archive_path = archive(out_dir)
+            print(f"SAMPLER_SMOKE_COMPLETE: samples={len(sample_rows)}\nArchive: {archive_path}")
+            return 0
+        except Exception as exc:
+            write_json(out_dir / "partial.json", {
+                "status": "sampler_smoke_failed", "error": str(exc),
+                "victim_started": False, "git_commit": git_commit(),
+            })
+            archive_path = archive(out_dir)
+            print(f"SAMPLER_SMOKE_FAILED: {exc}\nArchive: {archive_path}", file=sys.stderr)
+            return 1
 
     conditions = [("target", repeat) for repeat in range(1, args.runs_per_group + 1)]
     conditions += [("sham", repeat) for repeat in range(1, args.runs_per_group + 1)]

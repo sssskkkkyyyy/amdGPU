@@ -1,4 +1,5 @@
 #include <hip/hip_runtime.h>
+#include <hsa/hsa.h>
 
 #include <rocprofiler-sdk/agent.h>
 #include <rocprofiler-sdk/buffer.h>
@@ -477,10 +478,17 @@ int main(int argc, char** argv) {
   meta << "\n";
   meta.flush();
 
-  // ROCprofiler-SDK 1.x requires HSA to be loaded before a device-counting
-  // context is started. Explicitly initialize HIP and enumerate/select a GPU
-  // before force-configure; hipSetDevice alone was insufficient on the
-  // server's ROCm Core SDK. Late-start profiling is supported by ROCm 7+.
+  // Device counting requires an initialized HSA runtime. HIP device
+  // enumeration alone did not make ROCprofiler's context startup succeed on
+  // the server's ROCm Core SDK, so initialize ROCr explicitly as well.
+  const hsa_status_t hsa_init_status = hsa_init();
+  if (hsa_init_status != HSA_STATUS_SUCCESS) {
+    std::fprintf(stderr, "ERROR: hsa_init before sampler initialization: status=%d\n",
+                 static_cast<int>(hsa_init_status));
+    return 4;
+  }
+  std::fprintf(stderr, "HSA_INIT status=success\n");
+
   const hipError_t hip_init_status = hipInit(0);
   if (hip_init_status != hipSuccess) {
     std::fprintf(stderr, "ERROR: hipInit before sampler initialization: %s\n",
