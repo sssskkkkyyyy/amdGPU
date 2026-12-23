@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a 32-lane TCC_BUSY pilot with a one-hot/all-zero preamble."""
+"""Run a 1..32-lane TCC_BUSY campaign with one-hot or simultaneous coded calibration."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from pathlib import Path
 
 import run_tcc_busy_preamble_multi_lane as multi
 import run_tcc_busy_two_lane as pilot
+from tcc_busy_preamble_codes import CODE_LENGTH, codes_for_lanes, symbols_for_codes
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +46,32 @@ def make_schedule(path: Path, seed: int, lanes: int, repeats: int,
         preamble_rng.shuffle(block)
         preamble.extend(block)
 
+    lane_payloads = []
+    for _ in range(lanes):
+        bits = [0] * (payload_slots // 2) + [1] * (payload_slots // 2)
+        payload_rng.shuffle(bits)
+        lane_payloads.append(bits)
+    payload = ["".join(str(lane_payloads[lane][slot])
+                        for lane in range(lanes))
+               for slot in range(payload_slots)]
+    labels = preamble + payload
+    phases = ["preamble"] * len(preamble) + ["payload"] * len(payload)
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream, lineterminator="\n")
+        writer.writerow(("slot", "symbol", "seconds", "phase"))
+        for index, (symbol, phase) in enumerate(zip(labels, phases)):
+            writer.writerow((index, symbol, f"{slot_seconds:.6f}", phase))
+    return labels
+
+
+def make_coded_schedule(path: Path, lanes: int, payload_slots: int,
+                        slot_seconds: float) -> list[str]:
+    """32 public balanced calibration symbols, then a long held-out payload."""
+    codes = codes_for_lanes(lanes)
+    preamble = symbols_for_codes(codes)
+    if len(preamble) != CODE_LENGTH:
+        raise ValueError("coded preamble length mismatch")
+    payload_rng = random.SystemRandom()
     lane_payloads = []
     for _ in range(lanes):
         bits = [0] * (payload_slots // 2) + [1] * (payload_slots // 2)
@@ -99,9 +126,12 @@ def main() -> int:
     parser.add_argument("--lanes", type=int, choices=SUPPORTED_LANES, default=32,
                         help="number of parallel lanes; default 32")
     parser.add_argument("--runs-per-group", type=int, default=8)
+    parser.add_argument("--preamble-design", choices=("one_hot_zero", "coded_hadamard32"),
+                        default="one_hot_zero")
     parser.add_argument("--preamble-repeats", type=int, default=16,
-                        help="repeats of each one-hot lane symbol and of all-zero; default 16")
-    parser.add_argument("--payload-slots", type=int, default=64)
+                        help="one-hot mode only: repeats of each lane symbol and all-zero")
+    parser.add_argument("--payload-slots", type=int, default=None,
+                        help="default 64 for one_hot_zero, 1024 for coded_hadamard32")
     parser.add_argument("--slot-ms", type=int, default=10)
     parser.add_argument("--period-us", type=int, default=1000)
     parser.add_argument("--ops-per-lane-dispatch", type=int, default=(1 << 17))
@@ -117,7 +147,10 @@ def main() -> int:
 
     if args.device < 0 or args.runs_per_group < 4:
         parser.error("--device must be nonnegative and --runs-per-group >= 4")
-    if args.preamble_repeats < 8 or args.preamble_repeats % 2:
+    if args.payload_slots is None:
+        args.payload_slots = 1024 if args.preamble_design == "coded_hadamard32" else 64
+    if args.preamble_design == "one_hot_zero" and (
+            args.preamble_repeats < 8 or args.preamble_repeats % 2):
         parser.error("--preamble-repeats must be even and >= 8 for the split discovery half")
     if args.payload_slots < 32 or args.payload_slots % 2:
         parser.error("--payload-slots must be even and >= 32")
@@ -130,9 +163,13 @@ def main() -> int:
     if not (0 < args.max_slot_jitter_us <= 5000):
         parser.error("--max-slot-jitter-us must be in (0, 5000]")
 
-    preamble_slots = (args.lanes + 1) * args.preamble_repeats
+    preamble_slots = (CODE_LENGTH if args.preamble_design == "coded_hadamard32"
+                      else (args.lanes + 1) * args.preamble_repeats)
     if args.out is None:
-        args.out = f"results/tcc_busy_preamble_{args.lanes}lane_10ms_01"
+        if args.preamble_design == "coded_hadamard32":
+            args.out = f"results/tcc_busy_coded_{args.lanes}lane_{args.slot_ms}ms_01"
+        else:
+            args.out = f"results/tcc_busy_preamble_{args.lanes}lane_10ms_01"
     out_dir = Path(args.out).resolve()
     if out_dir == ROOT or ROOT not in out_dir.parents:
         parser.error("--out must be a child of the repository")
@@ -150,6 +187,8 @@ def main() -> int:
                ROOT / "src" / "tcc_busy_preamble_32lane_victim.cpp",
                ROOT / "scripts" / "run_tcc_busy_preamble_multi_lane.py",
                ROOT / "scripts" / "analyze_tcc_busy_preamble_multi_lane.py",
+               ROOT / "scripts" / "analyze_tcc_busy_preamble_coded.py",
+               ROOT / "scripts" / "tcc_busy_preamble_codes.py",
                Path(__file__).resolve()]
     plan = {
         "experiment": out_dir.name,
@@ -159,9 +198,11 @@ def main() -> int:
         "victim": "separate same-UID HIP process; 8 KiB aligned window; 32 addresses at 256-byte strides",
         "address_offsets_bytes": {f"lane{lane}": lane * 256
                                     for lane in range(args.lanes)},
-        "preamble_design": "one_hot_zero",
-        "preamble_repeats": args.preamble_repeats,
-        "preamble": "for each lane, repeats a single-active lane symbol and the all-zero idle symbol; positions and thresholds are selected per lane with all other lanes idle",
+        "preamble_design": args.preamble_design,
+        "preamble_repeats": args.preamble_repeats if args.preamble_design == "one_hot_zero" else 0,
+        "preamble": ("32 simultaneous balanced lane codes; 16 high and 16 low calibration slots per lane; mapping and thresholds fit jointly"
+                     if args.preamble_design == "coded_hadamard32" else
+                     "for each lane, repeats a single-active lane symbol and the all-zero idle symbol; positions and thresholds are selected per lane with all other lanes idle"),
         "payload": "per-lane balanced random N-bit symbols; payload labels are not passed to the sampler or decoder",
         "runs_per_group": args.runs_per_group,
         "groups": list(GROUPS),
@@ -260,13 +301,18 @@ def main() -> int:
             attempt_dir = multi.preserve_failed_attempt(run_dir)
             print(f"[{index}/{len(run_order)}] {run_id}: preserving prior attempt at {attempt_dir}",
                   flush=True)
-        labels = make_schedule(
-            run_dir / "schedule.csv",
-            preamble_seeds[run_id], args.lanes, args.preamble_repeats,
-            args.payload_slots, args.slot_ms / 1000.0)
+        if args.preamble_design == "coded_hadamard32":
+            labels = make_coded_schedule(
+                run_dir / "schedule.csv", args.lanes,
+                args.payload_slots, args.slot_ms / 1000.0)
+        else:
+            labels = make_schedule(
+                run_dir / "schedule.csv",
+                preamble_seeds[run_id], args.lanes, args.preamble_repeats,
+                args.payload_slots, args.slot_ms / 1000.0)
         print(f"[{index}/{len(run_order)}] {run_id}: {args.lanes} lanes, "
-              f"{preamble_slots} one-hot preamble + {args.payload_slots} payload slots",
-              flush=True)
+              f"{preamble_slots} {args.preamble_design} calibration + "
+              f"{args.payload_slots} payload slots", flush=True)
         try:
             result = multi.run_one(
                 run_dir, monitor_bin, victim_bin, args.device, group,
@@ -299,8 +345,11 @@ def main() -> int:
         stale_failure = out_dir / "failed.json"
         if stale_failure.exists():
             stale_failure.unlink()
+    analyzer_script = ("analyze_tcc_busy_preamble_coded.py"
+                       if args.preamble_design == "coded_hadamard32"
+                       else "analyze_tcc_busy_preamble_multi_lane.py")
     analyzer = [sys.executable,
-                str(ROOT / "scripts" / "analyze_tcc_busy_preamble_multi_lane.py"),
+                str(ROOT / "scripts" / analyzer_script),
                 str(out_dir)]
     with (out_dir / "analysis_runner.log").open("w", encoding="utf-8") as log:
         analysis = subprocess.run(analyzer, cwd=ROOT, stdout=log,

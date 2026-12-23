@@ -102,10 +102,16 @@ python3 scripts/run_tcc_busy_preamble_32lane.py --lanes 32 --device 0 \
 
 ## 批量扫描：lane 数 × 2/5/10/20/50 ms 窗口
 
-新增[批量实验与绘图脚本说明](docs/tcc_busy_preamble_batch_protocol.md)。扫描组合为 1/2/4/8/16/32 lanes × 2/5/10/20/50 ms，共 30 个组合；每个组合默认 4 target + 4 sham 个 screening run，使用统一的 one-hot/all-zero preamble、64 slot payload、16384 atomic/lane/dispatch。每 lane 的 atomic rate 固定在 65.536 M/s；窗口 2 ms 时采样间隔自动用 200 us、5 ms 用 500 us，10/20/50 ms 用 1 ms，避免 2 ms 窗口缺少 feature。
+新增[批量实验与绘图脚本说明](docs/tcc_busy_preamble_batch_protocol.md)。扫描组合为 1/2/4/8/16/32 lanes × 2/5/10/20/50 ms，共 30 个组合；每个组合默认 4 target + 4 sham 个 screening run、16384 atomic/lane/dispatch。每 lane 的 atomic rate 固定在 65.536 M/s；窗口 2 ms 时采样间隔自动用 200 us、5 ms 用 500 us，10/20/50 ms 用 1 ms。
+
+**低开销校准（新推荐）**：旧的 one-hot 32 路方案需要 528 个 preamble slot，占 64-slot payload 的绝大部分时间。新 `coded_hadamard32` 方案让所有 lane 同时发送 32 个公开的平衡二进制码：每 lane 有 16 个高、16 个低校准 slot，接收端按码字相关一次性解出位置映射和各 lane 阈值。随后发送长 payload（默认 1024 slot）；32 路 10 ms 的总 slot 为 `32 + 1024 = 1056`，校准开销仅 `32/1056 = 3.03%`，且真实计入时间。旧 one-hot 代码仍通过 `--preamble-design one_hot_zero` 保留，用于历史复现。
 
 ```bash
 python3 scripts/run_tcc_busy_preamble_batch.py --plan-only
+python3 scripts/run_tcc_busy_preamble_batch.py --preamble-design coded_hadamard32 \
+  --payload-slots 1024 --device 0 --runs-per-group 4 \
+  --out results/tcc_busy_coded_batch_01
+# 旧 one-hot 协议（历史复现）：不传 --preamble-design，默认 one_hot_zero
 python3 scripts/run_tcc_busy_preamble_batch.py --device 0 --runs-per-group 4 \
   --out results/tcc_busy_preamble_batch_01
 ```
@@ -113,12 +119,14 @@ python3 scripts/run_tcc_busy_preamble_batch.py --device 0 --runs-per-group 4 \
 批量脚本会自动写进度、复用完成的组合、对 partial 组合执行一次 `--resume`、生成 `batch_summary.csv/json`，并尝试调用 `plot_tcc_busy_preamble_batch.py` 生成图。**服务器若没有 matplotlib/pandas，仍可先用纯标准库的 `summarize_tcc_busy_preamble_batch.py` 生成 CSV，再把 CSV 传到本地画图**：
 
 ```bash
-python3 scripts/summarize_tcc_busy_preamble_batch.py results/tcc_busy_preamble_batch_01
+python3 scripts/summarize_tcc_busy_preamble_batch.py results/tcc_busy_coded_batch_01
 ```
 
-默认 4+4 的测量时间约 17.3 分钟，加上构建和启动预留约 35–45 分钟；`--runs-per-group 8` 约翻倍。
+旧 one-hot/64-slot 4+4 的测量时间约 17.3 分钟；coded/1024-slot 4+4 的 scheduled measurement 约 73.5 分钟，加上构建和启动预计约 90 分钟。`--runs-per-group 8` 会进一步增加独立 run 数。
 
-主要带宽/吞吐按论文同步假设报告 payload-only：raw payload bandwidth = `lanes / window`；strict BER 只聚合 `selected_positions_bijective=True` 的 target runs；main goodput = raw payload × (1 − strict bit BER)。one-hot preamble 仅作为离线/一次性的位置和阈值校准，不再计入主要带宽；其物理开销仍保留为 `calibration_overhead_fraction` 和 `amortized_bps` 诊断。目前这一批是统一 one-hot 协议的筛查，不是对早先 2/4 路高 dose/full-preamble 结果的替代，二者不能直接混为一条曲线。
+主图现在按**实际使用的协议开销**报告：raw payload bandwidth = `lanes / window`；calibrated bandwidth = `lanes * payload_slots / ((preamble_slots + payload_slots) * window)`；main goodput = calibrated bandwidth × (1 − strict bit BER)。strict BER 只聚合 `selected_positions_bijective=True` 的 target runs。新 coded 方案的 32 路 10 ms 数值约为 raw 3200 bit/s、calibrated 3103 bit/s、扣 BER 后约 3084 bit/s；旧的 528-slot one-hot 对应约 346 bit/s，二者不能混为同一协议曲线。
+
+新 coded 方案和旧 one-hot 结果不可直接混合：先看 `plan.json` 的 `preamble_design`、`preamble_slots` 和 `payload_slots`。
 
 ## 当前三个研究方向的进展
 

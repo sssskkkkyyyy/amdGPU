@@ -27,7 +27,8 @@ def combo_parameters(lanes: int, window_ms: int, args: argparse.Namespace,
     period_us = min(1000, max(100, window_ms * 100))
     jitter_us = min(5000, max(250, window_ms * 500))
     dispatches = 4 * window_ms
-    preamble_slots = (lanes + 1) * args.preamble_repeats
+    preamble_slots = (32 if args.preamble_design == "coded_hadamard32"
+                      else (lanes + 1) * args.preamble_repeats)
     run_seconds = ((preamble_slots + args.payload_slots) *
                    window_ms / 1000.0)
     return {
@@ -38,14 +39,17 @@ def combo_parameters(lanes: int, window_ms: int, args: argparse.Namespace,
         "dispatches_per_slot": dispatches,
         "ops_per_lane_dispatch": args.ops_per_lane_dispatch,
         "max_slot_jitter_us": jitter_us,
-        "preamble_repeats": args.preamble_repeats,
+        "preamble_design": args.preamble_design,
+        "preamble_repeats": args.preamble_repeats if args.preamble_design == "one_hot_zero" else 0,
         "preamble_slots": preamble_slots,
         "payload_slots": args.payload_slots,
         "runs_per_group": args.runs_per_group,
         "run_seconds": run_seconds,
         "scheduled_measurement_seconds": run_seconds * 2 * args.runs_per_group,
         "combo_id": f"lanes{lanes:02d}_window{window_ms:02d}ms",
-        "active_lanes_note": "one-hot/all-zero preamble; per-run positions and thresholds",
+        "active_lanes_note": ("simultaneous 32-slot balanced codes; per-run mapping and thresholds"
+                              if args.preamble_design == "coded_hadamard32" else
+                              "one-hot/all-zero preamble; per-run positions and thresholds"),
     }
 
 
@@ -72,8 +76,11 @@ def main() -> int:
                         help="comma-separated slot durations in ms; default 2,5,10,20,50")
     parser.add_argument("--runs-per-group", type=int, default=4,
                         help="target and sham runs per lane/window combination; default 4")
+    parser.add_argument("--preamble-design", choices=("one_hot_zero", "coded_hadamard32"),
+                        default="one_hot_zero")
     parser.add_argument("--preamble-repeats", type=int, default=16)
-    parser.add_argument("--payload-slots", type=int, default=64)
+    parser.add_argument("--payload-slots", type=int, default=None,
+                        help="default 64 for one_hot_zero, 1024 for coded_hadamard32")
     parser.add_argument("--ops-per-lane-dispatch", type=int, default=16384)
     parser.add_argument("--base-seed", type=int, default=20261228)
     parser.add_argument("--max-attempts", type=int, default=2,
@@ -92,7 +99,10 @@ def main() -> int:
         parser.error("--windows-ms must contain positive integers")
     if args.runs_per_group < 2:
         parser.error("--runs-per-group must be >= 2")
-    if args.preamble_repeats < 8 or args.preamble_repeats % 2:
+    if args.payload_slots is None:
+        args.payload_slots = 1024 if args.preamble_design == "coded_hadamard32" else 64
+    if args.preamble_design == "one_hot_zero" and (
+            args.preamble_repeats < 8 or args.preamble_repeats % 2):
         parser.error("--preamble-repeats must be even and >= 8")
     if args.payload_slots < 32 or args.payload_slots % 2:
         parser.error("--payload-slots must be even and >= 32")
@@ -116,7 +126,8 @@ def main() -> int:
         "lanes": lanes_list,
         "windows_ms": windows_list,
         "runs_per_group": args.runs_per_group,
-        "preamble_repeats": args.preamble_repeats,
+        "preamble_design": args.preamble_design,
+        "preamble_repeats": args.preamble_repeats if args.preamble_design == "one_hot_zero" else 0,
         "payload_slots": args.payload_slots,
         "ops_per_lane_dispatch": args.ops_per_lane_dispatch,
         "base_seed": args.base_seed,
@@ -124,7 +135,7 @@ def main() -> int:
         "combos": combos,
         "total_scheduled_measurement_seconds": sum(
             combo["scheduled_measurement_seconds"] for combo in combos),
-        "sync_assumption": "paper-level synchronization and initial lane-position calibration are treated as offline/known; primary bandwidth and goodput are payload-only. Calibration-overhead fraction is retained separately.",
+        "sync_assumption": "The coded_hadamard32 protocol calibrates all lanes concurrently in 32 slots and pays the real calibration overhead. Rates in target_goodput/amortized include that overhead. one_hot_zero retains its older per-lane pilot and overhead.",
         "definitions": {
             "window_ms": "symbol slot duration",
             "raw_payload_bps": "lanes / (window_ms / 1000)",
@@ -147,11 +158,16 @@ def main() -> int:
 
     existing_plan = read_json(out_dir / "batch_plan.json")
     if existing_plan is not None:
-        keys = ("lanes", "windows_ms", "runs_per_group", "preamble_repeats",
-                "payload_slots", "ops_per_lane_dispatch", "base_seed",
-                "max_attempts", "device")
-        mismatches = [key for key in keys
-                      if existing_plan.get(key) != batch_plan.get(key)]
+        keys = ("lanes", "windows_ms", "runs_per_group", "preamble_design",
+                "preamble_repeats", "payload_slots", "ops_per_lane_dispatch",
+                "base_seed", "max_attempts", "device")
+        mismatches = []
+        for key in keys:
+            previous_value = existing_plan.get(key)
+            if key == "preamble_design" and previous_value is None:
+                previous_value = "one_hot_zero"  # plans written before coded mode
+            if previous_value != batch_plan.get(key):
+                mismatches.append(key)
         if mismatches:
             print("BATCH_PLAN_MISMATCH: " + ", ".join(mismatches), file=sys.stderr)
             return 2
@@ -183,6 +199,7 @@ def main() -> int:
                 "--lanes", str(combo["lanes"]),
                 "--device", str(args.device),
                 "--runs-per-group", str(args.runs_per_group),
+                "--preamble-design", str(args.preamble_design),
                 "--preamble-repeats", str(args.preamble_repeats),
                 "--payload-slots", str(args.payload_slots),
                 "--slot-ms", str(combo["window_ms"]),
