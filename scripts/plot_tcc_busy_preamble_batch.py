@@ -120,6 +120,9 @@ def combo_summary(combo_dir: Path, plan: dict) -> dict:
     raw_goodput_bps = (raw_bps * (1.0 - strict["bit_BER"])
                        if raw_bps is not None and strict["bit_BER"] is not None
                        else None)
+    calibration_overhead_fraction = (
+        1.0 - payload_slots / (preamble_slots + payload_slots)
+        if preamble_slots + payload_slots else None)
     return {
         "combo_id": combo_dir.name,
         "lanes": lanes,
@@ -151,6 +154,7 @@ def combo_summary(combo_dir: Path, plan: dict) -> dict:
         "amortized_bps": amortized_bps,
         "target_goodput_bps": goodput_bps,
         "target_raw_goodput_bps": raw_goodput_bps,
+        "calibration_overhead_fraction": calibration_overhead_fraction,
         "status": "complete" if (combo_dir / "complete.json").is_file() else "partial",
     }
 
@@ -210,8 +214,8 @@ def make_plots(frame: pd.DataFrame, out_dir: Path) -> list[Path]:
     files = []
     frame = frame.copy()
     for field in ("target_bit_BER_strict", "target_symbol_accuracy_strict",
-                  "sham_bit_BER", "target_goodput_bps", "raw_payload_bps",
-                  "amortized_bps", "window_ms", "lanes"):
+                  "sham_bit_BER", "target_goodput_bps", "target_raw_goodput_bps",
+                  "raw_payload_bps", "amortized_bps", "window_ms", "lanes"):
         if field in frame.columns:
             frame[field] = pd.to_numeric(frame[field], errors="coerce")
         else:
@@ -220,7 +224,7 @@ def make_plots(frame: pd.DataFrame, out_dir: Path) -> list[Path]:
         return files
     ber = frame["target_bit_BER_strict"].dropna()
     ber_max = float(max(0.1, min(0.5, ber.max()))) if len(ber) else 0.5
-    goodput_max = frame["target_goodput_bps"].dropna()
+    goodput_max = frame["target_raw_goodput_bps"].dropna()
     goodput_max = max(1.0, float(goodput_max.max())) if len(goodput_max) else 1.0
     raw_max = frame["raw_payload_bps"].dropna()
     raw_max = float(raw_max.max()) if len(raw_max) else 1.0
@@ -244,10 +248,10 @@ def make_plots(frame: pd.DataFrame, out_dir: Path) -> list[Path]:
     annotate_heatmap(axes[0], frame, "raw_payload_bps",
                      "Raw payload bandwidth (lanes / window)",
                      lambda value: f"{value:,.0f}", "Blues", 0.0, raw_max)
-    annotate_heatmap(axes[1], frame, "amortized_bps",
-                     "Amortized bandwidth after preamble",
-                     lambda value: f"{value:,.0f}", "Blues", 0.0, amortized_max)
-    fig.suptitle("TCC_BUSY preamble sweep: raw vs preamble-amortized bit/s", fontsize=11)
+    annotate_heatmap(axes[1], frame, "target_raw_goodput_bps",
+                     "Payload goodput after strict BER (sync/calibration assumed free)",
+                     lambda value: f"{value:,.0f}", "Blues", 0.0, goodput_max)
+    fig.suptitle("TCC_BUSY preamble sweep: payload-only raw vs BER-adjusted bit/s", fontsize=11)
     fig.tight_layout()
     path = out_dir / "fig_bandwidth_heatmap.png"
     fig.savefig(path, dpi=180, bbox_inches="tight")
@@ -255,8 +259,8 @@ def make_plots(frame: pd.DataFrame, out_dir: Path) -> list[Path]:
     files.append(path)
 
     fig, ax = plt.subplots(figsize=(7.5, 5.2))
-    annotate_heatmap(ax, frame, "target_goodput_bps",
-                     "Target goodput (amortized * (1 - strict bit BER))",
+    annotate_heatmap(ax, frame, "target_raw_goodput_bps",
+                     "Payload goodput (raw payload * (1 - strict bit BER); sync assumed free)",
                      lambda value: f"{value:,.0f}", "magma", 0.0, goodput_max)
     fig.tight_layout()
     path = out_dir / "fig_goodput_heatmap.png"
@@ -269,15 +273,15 @@ def make_plots(frame: pd.DataFrame, out_dir: Path) -> list[Path]:
         subset = frame[frame["lanes"] == lanes].sort_values("window_ms")
         axes[0].plot(subset["window_ms"], subset["target_bit_BER_strict"] * 100,
                      marker="o", label=f"{lanes} lane" + ("s" if lanes > 1 else ""))
-        axes[1].plot(subset["window_ms"], subset["target_goodput_bps"] / 1000.0,
+        axes[1].plot(subset["window_ms"], subset["target_raw_goodput_bps"] / 1000.0,
                      marker="o", label=f"{lanes} lane" + ("s" if lanes > 1 else ""))
     axes[0].set_xlabel("slot window (ms)")
     axes[0].set_ylabel("strict target bit BER (%)")
     axes[0].set_title("BER vs window")
     axes[0].grid(True, alpha=0.3)
     axes[1].set_xlabel("slot window (ms)")
-    axes[1].set_ylabel("target goodput (kbit/s)")
-    axes[1].set_title("Goodput vs window")
+    axes[1].set_ylabel("payload-only goodput (kbit/s)")
+    axes[1].set_title("Payload goodput vs window")
     axes[1].grid(True, alpha=0.3)
     for axis in axes:
         axis.set_xticks(windows)
@@ -289,15 +293,15 @@ def make_plots(frame: pd.DataFrame, out_dir: Path) -> list[Path]:
     files.append(path)
 
     fig, ax = plt.subplots(figsize=(8.5, 6.0))
-    scatter = frame.dropna(subset=["target_goodput_bps", "target_bit_BER_strict"])
-    ax.scatter(scatter["target_goodput_bps"], scatter["target_bit_BER_strict"] * 100,
+    scatter = frame.dropna(subset=["target_raw_goodput_bps", "target_bit_BER_strict"])
+    ax.scatter(scatter["target_raw_goodput_bps"], scatter["target_bit_BER_strict"] * 100,
                c=np.log2(scatter["lanes"].astype(float)), cmap="plasma",
                s=65, edgecolors="black", linewidths=0.4)
     for _, row in scatter.iterrows():
         ax.annotate(f"{int(row['lanes'])}L/{int(row['window_ms'])}ms",
-                    (row["target_goodput_bps"], row["target_bit_BER_strict"] * 100),
+                    (row["target_raw_goodput_bps"], row["target_bit_BER_strict"] * 100),
                     fontsize=7, alpha=0.8)
-    ax.set_xlabel("target goodput (bit/s)")
+    ax.set_xlabel("payload-only goodput (bit/s)")
     ax.set_ylabel("strict target bit BER (%)")
     ax.set_title("Bandwidth vs BER (labels = lanes / window)")
     ax.grid(True, alpha=0.3)
@@ -314,8 +318,8 @@ def make_plots(frame: pd.DataFrame, out_dir: Path) -> list[Path]:
     annotate_heatmap(axes[0, 1], frame, "raw_payload_bps",
                      "Raw payload bit/s", lambda value: f"{value:,.0f}",
                      "Blues", 0.0, raw_max)
-    annotate_heatmap(axes[1, 0], frame, "target_goodput_bps",
-                     "Target goodput bit/s", lambda value: f"{value:,.0f}",
+    annotate_heatmap(axes[1, 0], frame, "target_raw_goodput_bps",
+                     "Payload goodput bit/s (sync assumed)", lambda value: f"{value:,.0f}",
                      "magma", 0.0, goodput_max)
     for lanes in lane_order:
         subset = frame[frame["lanes"] == lanes].sort_values("window_ms")
@@ -327,7 +331,7 @@ def make_plots(frame: pd.DataFrame, out_dir: Path) -> list[Path]:
     axes[1, 1].set_xticks(windows)
     axes[1, 1].grid(True, alpha=0.3)
     axes[1, 1].legend(fontsize=7)
-    fig.suptitle("TCC_BUSY preamble batch: lanes x windows", fontsize=14)
+    fig.suptitle("TCC_BUSY batch: payload-only rates, sync assumed (calibration overhead excluded)", fontsize=12)
     fig.tight_layout()
     path = out_dir / "fig_overview.png"
     fig.savefig(path, dpi=170, bbox_inches="tight")

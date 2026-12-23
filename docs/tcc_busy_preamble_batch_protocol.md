@@ -60,9 +60,14 @@ Definitions in the summary:
 - raw payload bandwidth: `lanes / window_seconds`;
 - preamble-amortized bandwidth: `lanes * payload_slots / ((preamble_slots + payload_slots) * window_seconds)`;
 - strict target BER: aggregate bit errors / bit decisions over target runs with `selected_positions_bijective=True`;
-- target goodput: `amortized_bps * (1 - strict target BER)`;
+- payload-only target goodput (primary, under the paper's synchronization assumption): `raw_payload_bps * (1 - strict target BER)`;
+- calibration diagnostic: `amortized_bps = lanes * payload_slots / ((preamble_slots + payload_slots) * window_seconds)` and `calibration_overhead_fraction = 1 - payload_slots / (preamble_slots + payload_slots)`;
 - all-target BER and symbol accuracy are also retained, including runs where position selection was not bijective;
 - sham BER and sham symbol accuracy are retained as the random control.
+
+## Synchronization and calibration assumption
+
+The primary payload-only bandwidth and goodput treat slot synchronization and initial lane-position/threshold calibration as offline/known, following the usual paper convention that synchronization is assumed and not part of the payload measurement. The one-hot preamble is therefore not amortized into the main rate; its physical slot cost is still reported via `amortized_bps` and `calibration_overhead_fraction` so the assumption remains visible. This is a modeling assumption, not a hardware claim that the 528-slot 32-lane preamble is free. A physically low-overhead implementation would need a one-time calibration amortized over much longer payload bursts or a persistent calibrated allocation.
 
 The batch summary uses only timing-valid decoded runs. Combinations with missing or invalid runs are shown as gaps in heatmaps and remain in `batch_summary.csv` with run/completion counts. The 1-lane case tests a single arbitrary target position; its result is a screening baseline, not a physical TCC identity claim.
 

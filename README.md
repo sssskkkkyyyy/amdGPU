@@ -118,7 +118,7 @@ python3 scripts/summarize_tcc_busy_preamble_batch.py results/tcc_busy_preamble_b
 
 默认 4+4 的测量时间约 17.3 分钟，加上构建和启动预留约 35–45 分钟；`--runs-per-group 8` 约翻倍。
 
-绘图定义：raw bandwidth = `lanes / window`；amortized = `lanes * 64 / ((preamble_slots + 64) * window)`；strict BER 只聚合 `selected_positions_bijective=True` 的 target runs；goodput = amortized × (1 − strict bit BER)。目前这一批是统一 one-hot 协议的筛查，不是对早先 2/4 路高 dose/full-preamble 结果的替代，二者不能直接混为一条曲线。
+主要带宽/吞吐按论文同步假设报告 payload-only：raw payload bandwidth = `lanes / window`；strict BER 只聚合 `selected_positions_bijective=True` 的 target runs；main goodput = raw payload × (1 − strict bit BER)。one-hot preamble 仅作为离线/一次性的位置和阈值校准，不再计入主要带宽；其物理开销仍保留为 `calibration_overhead_fraction` 和 `amortized_bps` 诊断。目前这一批是统一 one-hot 协议的筛查，不是对早先 2/4 路高 dose/full-preamble 结果的替代，二者不能直接混为一条曲线。
 
 ## 当前三个研究方向的进展
 

@@ -21,7 +21,7 @@ SUMMARY_FIELDS = [
     "target_bit_errors_all", "target_bit_decisions_all", "target_bit_BER_all",
     "target_symbol_accuracy_all", "sham_bit_BER", "sham_symbol_accuracy",
     "raw_payload_bps", "amortized_bps", "target_goodput_bps",
-    "target_raw_goodput_bps", "status",
+    "target_raw_goodput_bps", "calibration_overhead_fraction", "status",
 ]
 
 
@@ -119,6 +119,9 @@ def combo_summary(combo_dir: Path, plan: dict) -> dict:
     raw_goodput_bps = (raw_bps * (1.0 - strict["bit_BER"])
                        if raw_bps is not None and strict["bit_BER"] is not None
                        else None)
+    calibration_overhead_fraction = (
+        1.0 - payload_slots / (preamble_slots + payload_slots)
+        if preamble_slots + payload_slots else None)
     return {
         "combo_id": combo_dir.name,
         "lanes": lanes,
@@ -150,6 +153,7 @@ def combo_summary(combo_dir: Path, plan: dict) -> dict:
         "amortized_bps": amortized_bps,
         "target_goodput_bps": goodput_bps,
         "target_raw_goodput_bps": raw_goodput_bps,
+        "calibration_overhead_fraction": calibration_overhead_fraction,
         "status": "complete" if (combo_dir / "complete.json").is_file() else "partial",
     }
 

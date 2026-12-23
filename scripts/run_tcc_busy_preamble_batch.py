@@ -124,6 +124,7 @@ def main() -> int:
         "combos": combos,
         "total_scheduled_measurement_seconds": sum(
             combo["scheduled_measurement_seconds"] for combo in combos),
+        "sync_assumption": "paper-level synchronization and initial lane-position calibration are treated as offline/known; primary bandwidth and goodput are payload-only. Calibration-overhead fraction is retained separately.",
         "definitions": {
             "window_ms": "symbol slot duration",
             "raw_payload_bps": "lanes / (window_ms / 1000)",
