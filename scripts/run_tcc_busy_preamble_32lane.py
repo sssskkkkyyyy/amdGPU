@@ -121,8 +121,8 @@ def main() -> int:
         parser.error("--preamble-repeats must be even and >= 8 for the split discovery half")
     if args.payload_slots < 32 or args.payload_slots % 2:
         parser.error("--payload-slots must be even and >= 32")
-    if args.slot_ms < 10 or args.period_us < 100:
-        parser.error("--slot-ms must be >= 10 and --period-us >= 100")
+    if args.slot_ms < 2 or args.period_us < 100:
+        parser.error("--slot-ms must be >= 2 and --period-us >= 100")
     if not (1 <= args.ops_per_lane_dispatch <= (1 << 17)):
         parser.error("--ops-per-lane-dispatch must be in 1..131072")
     if not (1 <= args.dispatches_per_slot <= 10000):
