@@ -128,6 +128,8 @@ python3 scripts/summarize_tcc_busy_preamble_batch.py results/tcc_busy_coded_batc
 
 新 coded 方案和旧 one-hot 结果不可直接混合：先看 `plan.json` 的 `preamble_design`、`preamble_slots` 和 `payload_slots`。
 
+首个 coded GPU 验证（32 lane/10 ms，4+4）见[验证记录](docs/tcc_busy_coded_32lane_10ms_validation.md)：target mapping_confident 4/4、sham 0/4；target 每 lane BER 0–3.44%，完整 32-bit 准确率中位 0.8009。真实 coded goodput 还要从 strict 聚合 bit BER 计算。
+
 ## 当前三个研究方向的进展
 
 目前三项工作进度不同。低位地址扫描 03 已完成 8/8 个独立 run：bit8 和 bit12 的 profiler ordinal 变换跨 run、跨 allocation 重复；bit9–11 会改变 profile，但没有稳定的单一 XOR 规律。该结果不是物理 TCC 编号或完整 hash 的恢复。共享 allocation 的角色反转竞争已有 8/8 run 正面机制证据；用户态 device-counting 已观察到同 UID、具备 GPU 节点访问权时另一进程的活动信号。完整分析见[低位扫描 03](docs/tcc_low_address_bits_03_analysis.md)。
