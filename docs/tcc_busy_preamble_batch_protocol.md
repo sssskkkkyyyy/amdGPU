@@ -75,4 +75,10 @@ python3 scripts/plot_tcc_busy_preamble_batch.py results/tcc_busy_preamble_batch_
   --summary-csv results/tcc_busy_preamble_batch_01/batch_summary.csv
 ```
 
-Plotting requires `numpy`, `pandas`, and `matplotlib` on the server. The batch itself uses only the standard library; if plotting dependencies are absent, the per-combination results are still present and the summary can be regenerated later.
+The batch runner always generates `batch_summary.csv/json` using the standard-library `summarize_tcc_busy_preamble_batch.py`; it only attempts plotting if `numpy`, `pandas`, and `matplotlib` are installed. If the server lacks matplotlib, run:
+
+```bash
+python3 scripts/summarize_tcc_busy_preamble_batch.py results/tcc_busy_preamble_batch_01
+```
+
+Then transfer `batch_summary.csv` to a local machine with matplotlib/pandas and plot with `--summary-csv`. The plotting failure does not lose the batch data.

@@ -110,7 +110,13 @@ python3 scripts/run_tcc_busy_preamble_batch.py --device 0 --runs-per-group 4 \
   --out results/tcc_busy_preamble_batch_01
 ```
 
-批量脚本会自动写进度、复用完成的组合、对 partial 组合执行一次 `--resume`、生成 `batch_summary.csv/json`，并调用 `plot_tcc_busy_preamble_batch.py` 生成 BER、raw/amortized bandwidth、goodput 热图和 BER-vs-window、goodput-vs-BER 图。默认 4+4 的测量时间约 17.3 分钟，加上构建和启动预留约 35–45 分钟；`--runs-per-group 8` 约翻倍。
+批量脚本会自动写进度、复用完成的组合、对 partial 组合执行一次 `--resume`、生成 `batch_summary.csv/json`，并尝试调用 `plot_tcc_busy_preamble_batch.py` 生成图。**服务器若没有 matplotlib/pandas，仍可先用纯标准库的 `summarize_tcc_busy_preamble_batch.py` 生成 CSV，再把 CSV 传到本地画图**：
+
+```bash
+python3 scripts/summarize_tcc_busy_preamble_batch.py results/tcc_busy_preamble_batch_01
+```
+
+默认 4+4 的测量时间约 17.3 分钟，加上构建和启动预留约 35–45 分钟；`--runs-per-group 8` 约翻倍。
 
 绘图定义：raw bandwidth = `lanes / window`；amortized = `lanes * 64 / ((preamble_slots + 64) * window)`；strict BER 只聚合 `selected_positions_bijective=True` 的 target runs；goodput = amortized × (1 − strict bit BER)。目前这一批是统一 one-hot 协议的筛查，不是对早先 2/4 路高 dose/full-preamble 结果的替代，二者不能直接混为一条曲线。
 

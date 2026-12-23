@@ -80,7 +80,8 @@ def main() -> int:
                         help="initial run plus at most one --resume retry per combination")
     parser.add_argument("--out", default="results/tcc_busy_preamble_batch_01")
     parser.add_argument("--plan-only", action="store_true")
-    parser.add_argument("--no-plot", action="store_true")
+    parser.add_argument("--no-plot", action="store_true",
+                        help="skip plotting; batch_summary.csv/json are still written")
     args = parser.parse_args()
 
     lanes_list = parse_list(args.lanes, int)
@@ -228,6 +229,13 @@ def main() -> int:
         "total_combinations": len(results),
     })
     print(f"BATCH_COMPLETE_COMBINATIONS {complete_count}/{len(results)}", flush=True)
+    summary_script = ROOT / "scripts" / "summarize_tcc_busy_preamble_batch.py"
+    summary_log = out_dir / "summary.log"
+    with summary_log.open("w", encoding="utf-8") as log:
+        summary_result = subprocess.run(
+            [sys.executable, str(summary_script), str(out_dir)],
+            cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, text=True)
+    print(f"SUMMARY_EXIT {summary_result.returncode}: {summary_log}", flush=True)
     if not args.no_plot:
         plotter = ROOT / "scripts" / "plot_tcc_busy_preamble_batch.py"
         plot_log = out_dir / "plotting.log"
@@ -237,8 +245,11 @@ def main() -> int:
                                     text=True)
         print(f"PLOTTING_EXIT {result.returncode}: {plot_log}", flush=True)
         if result.returncode:
-            return 1
+            print("PLOTTING_WARNING: install matplotlib/pandas locally to plot; "
+                  "batch_summary.csv/json are already written", flush=True)
     print(f"Batch directory: {out_dir}", flush=True)
+    if summary_result.returncode:
+        return 1
     return 0 if complete_count == len(results) else 3
 
 
