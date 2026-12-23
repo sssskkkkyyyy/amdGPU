@@ -20,7 +20,7 @@ import run_tcc_busy_two_lane as pilot
 
 ROOT = Path(__file__).resolve().parents[1]
 GROUPS = ("target", "sham")
-SUPPORTED_LANES = (8, 16, 32)
+SUPPORTED_LANES = (1, 2, 4, 8, 16, 32)
 
 
 def one_hot(lanes: int, lane: int) -> str:

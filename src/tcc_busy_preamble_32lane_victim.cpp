@@ -80,7 +80,7 @@ bool read_schedule(const std::string& path, std::vector<Slot>& slots,
     }
     slots.push_back({symbol, seconds});
   }
-  return !slots.empty() && lanes >= 2;
+  return !slots.empty() && lanes >= 1;
 }
 
 double wait_for_start_file(const std::string& path) {
@@ -131,8 +131,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "ERROR: invalid schedule: %s\n", argv[3]);
     return 2;
   }
-  if (lanes < 2 || lanes > kMaxLanes) {
-    std::fprintf(stderr, "ERROR: schedule must contain 2..32 lanes\n");
+  if (lanes < 1 || lanes > kMaxLanes) {
+    std::fprintf(stderr, "ERROR: schedule must contain 1..32 lanes\n");
     return 2;
   }
   if (!hip_ok(hipSetDevice(device), "hipSetDevice")) return 3;

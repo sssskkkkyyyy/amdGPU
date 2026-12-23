@@ -100,6 +100,20 @@ python3 scripts/run_tcc_busy_preamble_32lane.py --lanes 32 --device 0 \
 
 四路和 32 路共用的通用分析器会报告 `lane0..lane31` 的 payload BER、`positions_bijective`（每个 run 选出的位置是否覆盖不同 lane）、32-bit 完整符号准确率（随机基线 2^-32）和 sham 对照；结果看 `preamble_payload_analysis.txt`、`preamble_split_analysis.txt` 和 `run_quality.csv`。32 路仍只是待验证试点，不能从二路/四路外推。
 
+## 批量扫描：lane 数 × 2/5/10/20/50 ms 窗口
+
+新增[批量实验与绘图脚本说明](docs/tcc_busy_preamble_batch_protocol.md)。扫描组合为 1/2/4/8/16/32 lanes × 2/5/10/20/50 ms，共 30 个组合；每个组合默认 4 target + 4 sham 个 screening run，使用统一的 one-hot/all-zero preamble、64 slot payload、16384 atomic/lane/dispatch。每 lane 的 atomic rate 固定在 65.536 M/s；窗口 2 ms 时采样间隔自动用 200 us、5 ms 用 500 us，10/20/50 ms 用 1 ms，避免 2 ms 窗口缺少 feature。
+
+```bash
+python3 scripts/run_tcc_busy_preamble_batch.py --plan-only
+python3 scripts/run_tcc_busy_preamble_batch.py --device 0 --runs-per-group 4 \
+  --out results/tcc_busy_preamble_batch_01
+```
+
+批量脚本会自动写进度、复用完成的组合、对 partial 组合执行一次 `--resume`、生成 `batch_summary.csv/json`，并调用 `plot_tcc_busy_preamble_batch.py` 生成 BER、raw/amortized bandwidth、goodput 热图和 BER-vs-window、goodput-vs-BER 图。默认 4+4 的测量时间约 17.3 分钟，加上构建和启动预留约 35–45 分钟；`--runs-per-group 8` 约翻倍。
+
+绘图定义：raw bandwidth = `lanes / window`；amortized = `lanes * 64 / ((preamble_slots + 64) * window)`；strict BER 只聚合 `selected_positions_bijective=True` 的 target runs；goodput = amortized × (1 − strict bit BER)。目前这一批是统一 one-hot 协议的筛查，不是对早先 2/4 路高 dose/full-preamble 结果的替代，二者不能直接混为一条曲线。
+
 ## 当前三个研究方向的进展
 
 目前三项工作进度不同。低位地址扫描 03 已完成 8/8 个独立 run：bit8 和 bit12 的 profiler ordinal 变换跨 run、跨 allocation 重复；bit9–11 会改变 profile，但没有稳定的单一 XOR 规律。该结果不是物理 TCC 编号或完整 hash 的恢复。共享 allocation 的角色反转竞争已有 8/8 run 正面机制证据；用户态 device-counting 已观察到同 UID、具备 GPU 节点访问权时另一进程的活动信号。完整分析见[低位扫描 03](docs/tcc_low_address_bits_03_analysis.md)。

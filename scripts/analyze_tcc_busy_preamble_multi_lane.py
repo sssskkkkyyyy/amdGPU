@@ -242,6 +242,7 @@ def decode_runs(rows: list[dict], lanes: int) -> list[dict]:
                 f"lane{lane}_preamble_median_active": fit["center1"] if fit else "",
                 f"lane{lane}_calibration_n_idle": fit["calibration_n0"] if fit else 0,
                 f"lane{lane}_calibration_n_active": fit["calibration_n1"] if fit else 0,
+                f"lane{lane}_payload_errors": payload_errors,
                 f"lane{lane}_payload_BER": (payload_errors / payload_count
                                              if payload_count else ""),
                 f"lane{lane}_payload_slots": payload_count,
@@ -253,6 +254,7 @@ def decode_runs(rows: list[dict], lanes: int) -> list[dict]:
             decoded = "".join(str(predictions[lane]) for lane in range(lanes))
             symbol_errors += int(decoded != slots[slot_index]["symbol"])
             symbol_count += 1
+        result["payload_symbol_errors"] = symbol_errors
         result["payload_symbol_accuracy"] = (
             1.0 - symbol_errors / symbol_count if symbol_count else "")
         result["payload_symbol_slots"] = symbol_count
@@ -451,8 +453,8 @@ def main() -> int:
         lanes = infer_lanes(plan)
     except ValueError as exc:
         parser.error(str(exc))
-    if lanes < 2 or lanes > 32:
-        parser.error("this analyzer supports 2..32 lanes")
+    if lanes < 1 or lanes > 32:
+        parser.error("this analyzer supports 1..32 lanes")
     preamble_slots = int(plan["preamble_slots"])
     if preamble_slots < 2:
         parser.error("preamble_slots must be at least 2")

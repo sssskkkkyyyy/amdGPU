@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Run the TCC_BUSY lane-count x slot-window preamble sweep."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_LANES = (1, 2, 4, 8, 16, 32)
+DEFAULT_WINDOWS_MS = (2, 5, 10, 20, 50)
+RUNNER = ROOT / "scripts" / "run_tcc_busy_preamble_32lane.py"
+
+
+def parse_list(value: str, kind: type) -> list:
+    return [kind(item.strip()) for item in value.split(",") if item.strip()]
+
+
+def combo_parameters(lanes: int, window_ms: int, args: argparse.Namespace,
+                     seed: int) -> dict:
+    period_us = min(1000, max(100, window_ms * 100))
+    jitter_us = min(5000, max(250, window_ms * 500))
+    dispatches = 4 * window_ms
+    preamble_slots = (lanes + 1) * args.preamble_repeats
+    run_seconds = ((preamble_slots + args.payload_slots) *
+                   window_ms / 1000.0)
+    return {
+        "lanes": lanes,
+        "window_ms": window_ms,
+        "seed": seed,
+        "period_us": period_us,
+        "dispatches_per_slot": dispatches,
+        "ops_per_lane_dispatch": args.ops_per_lane_dispatch,
+        "max_slot_jitter_us": jitter_us,
+        "preamble_repeats": args.preamble_repeats,
+        "preamble_slots": preamble_slots,
+        "payload_slots": args.payload_slots,
+        "runs_per_group": args.runs_per_group,
+        "run_seconds": run_seconds,
+        "scheduled_measurement_seconds": run_seconds * 2 * args.runs_per_group,
+        "combo_id": f"lanes{lanes:02d}_window{window_ms:02d}ms",
+        "active_lanes_note": "one-hot/all-zero preamble; per-run positions and thresholds",
+    }
+
+
+def write_json(path: Path, value: object) -> None:
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8")
+
+
+def read_json(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("--lanes", default=",".join(map(str, DEFAULT_LANES)),
+                        help="comma-separated lane counts; default 1,2,4,8,16,32")
+    parser.add_argument("--windows-ms", default=",".join(map(str, DEFAULT_WINDOWS_MS)),
+                        help="comma-separated slot durations in ms; default 2,5,10,20,50")
+    parser.add_argument("--runs-per-group", type=int, default=4,
+                        help="target and sham runs per lane/window combination; default 4")
+    parser.add_argument("--preamble-repeats", type=int, default=16)
+    parser.add_argument("--payload-slots", type=int, default=64)
+    parser.add_argument("--ops-per-lane-dispatch", type=int, default=16384)
+    parser.add_argument("--base-seed", type=int, default=20261228)
+    parser.add_argument("--max-attempts", type=int, default=2,
+                        help="initial run plus at most one --resume retry per combination")
+    parser.add_argument("--out", default="results/tcc_busy_preamble_batch_01")
+    parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--no-plot", action="store_true")
+    args = parser.parse_args()
+
+    lanes_list = parse_list(args.lanes, int)
+    windows_list = parse_list(args.windows_ms, int)
+    if not lanes_list or any(lanes < 1 or lanes > 32 for lanes in lanes_list):
+        parser.error("--lanes must contain integers in 1..32")
+    if not windows_list or any(window < 1 for window in windows_list):
+        parser.error("--windows-ms must contain positive integers")
+    if args.runs_per_group < 2:
+        parser.error("--runs-per-group must be >= 2")
+    if args.preamble_repeats < 8 or args.preamble_repeats % 2:
+        parser.error("--preamble-repeats must be even and >= 8")
+    if args.payload_slots < 32 or args.payload_slots % 2:
+        parser.error("--payload-slots must be even and >= 32")
+    if args.max_attempts < 1:
+        parser.error("--max-attempts must be >= 1")
+
+    out_dir = Path(args.out).resolve()
+    if out_dir == ROOT or ROOT not in out_dir.parents:
+        parser.error("--out must be a child of the repository")
+
+    combos = []
+    for index, lanes in enumerate(lanes_list):
+        for window_index, window_ms in enumerate(windows_list):
+            seed = args.base_seed + index * 1000 + window_index
+            params = combo_parameters(lanes, window_ms, args, seed)
+            params["out"] = str(out_dir / "combos" / params["combo_id"])
+            combos.append(params)
+    batch_plan = {
+        "experiment": out_dir.name,
+        "device": args.device,
+        "lanes": lanes_list,
+        "windows_ms": windows_list,
+        "runs_per_group": args.runs_per_group,
+        "preamble_repeats": args.preamble_repeats,
+        "payload_slots": args.payload_slots,
+        "ops_per_lane_dispatch": args.ops_per_lane_dispatch,
+        "base_seed": args.base_seed,
+        "max_attempts": args.max_attempts,
+        "combos": combos,
+        "total_scheduled_measurement_seconds": sum(
+            combo["scheduled_measurement_seconds"] for combo in combos),
+        "definitions": {
+            "window_ms": "symbol slot duration",
+            "raw_payload_bps": "lanes / (window_ms / 1000)",
+            "amortized_bps": "lanes * payload_slots / ((preamble_slots + payload_slots) * window_s)",
+            "period_us": "min(1000, max(100, window_ms * 100))",
+            "dispatches_per_slot": "4 * window_ms (maintains the 32-lane 10 ms 40 x 16384 setting)",
+            "max_slot_jitter_us": "min(5000, max(250, window_ms * 500))",
+            "ber": "aggregate bit error rate across lanes and target runs; strict uses only positions_bijective runs",
+        },
+        "git_commit": subprocess.run(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            check=True, capture_output=True, text=True).stdout.strip(),
+    }
+    if args.plan_only:
+        print(json.dumps(batch_plan, indent=2))
+        return 0
+    if os.name != "posix":
+        print("campaign execution requires the Linux ROCm server", file=sys.stderr)
+        return 2
+
+    existing_plan = read_json(out_dir / "batch_plan.json")
+    if existing_plan is not None:
+        keys = ("lanes", "windows_ms", "runs_per_group", "preamble_repeats",
+                "payload_slots", "ops_per_lane_dispatch", "base_seed",
+                "max_attempts", "device")
+        mismatches = [key for key in keys
+                      if existing_plan.get(key) != batch_plan.get(key)]
+        if mismatches:
+            print("BATCH_PLAN_MISMATCH: " + ", ".join(mismatches), file=sys.stderr)
+            return 2
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        write_json(out_dir / "batch_plan.json", batch_plan)
+    logs_dir = out_dir / "logs"
+    logs_dir.mkdir(exist_ok=True)
+    manifest_path = out_dir / "batch_manifest.json"
+
+    results = []
+    for index, combo in enumerate(combos, start=1):
+        combo_out = Path(combo["out"])
+        status = {"combo_id": combo["combo_id"], "status": "pending",
+                  "attempts": [], "complete": False,
+                  "lanes": combo["lanes"], "window_ms": combo["window_ms"]}
+        if read_json(combo_out / "complete.json") is not None:
+            status["status"] = "complete"
+            status["complete"] = True
+            print(f"[{index}/{len(combos)}] {combo['combo_id']}: already complete",
+                  flush=True)
+            results.append(status)
+            write_json(manifest_path, {"batch_plan": "batch_plan.json",
+                                       "results": results})
+            continue
+        for attempt in range(1, args.max_attempts + 1):
+            command = [
+                sys.executable, str(RUNNER),
+                "--lanes", str(combo["lanes"]),
+                "--device", str(args.device),
+                "--runs-per-group", str(args.runs_per_group),
+                "--preamble-repeats", str(args.preamble_repeats),
+                "--payload-slots", str(args.payload_slots),
+                "--slot-ms", str(combo["window_ms"]),
+                "--period-us", str(combo["period_us"]),
+                "--ops-per-lane-dispatch", str(args.ops_per_lane_dispatch),
+                "--dispatches-per-slot", str(combo["dispatches_per_slot"]),
+                "--max-slot-jitter-us", str(combo["max_slot_jitter_us"]),
+                "--seed", str(combo["seed"]),
+                "--out", str(combo_out),
+            ]
+            if (combo_out / "plan.json").is_file() and \
+                    read_json(combo_out / "complete.json") is None:
+                command.append("--resume")
+            log_path = logs_dir / f"{combo['combo_id']}.attempt{attempt:02d}.log"
+            started = time.time()
+            with log_path.open("w", encoding="utf-8") as log:
+                log.write("$ " + " ".join(command) + "\n")
+                log.flush()
+                completed = subprocess.run(command, cwd=ROOT, stdout=log,
+                                           stderr=subprocess.STDOUT, text=True)
+            duration = time.time() - started
+            is_complete = read_json(combo_out / "complete.json") is not None
+            status["attempts"].append({
+                "attempt": attempt, "returncode": completed.returncode,
+                "seconds": duration, "log": str(log_path),
+                "complete": is_complete,
+            })
+            status["status"] = "complete" if is_complete else "partial_or_failed"
+            status["complete"] = is_complete
+            print(f"[{index}/{len(combos)}] {combo['combo_id']} attempt "
+                  f"{attempt}: complete={is_complete} rc={completed.returncode} "
+                  f"({duration:.1f}s)", flush=True)
+            if is_complete:
+                break
+        if not status.get("complete") and not status["attempts"]:
+            status["status"] = "missing"
+        results.append(status)
+        write_json(manifest_path, {"batch_plan": "batch_plan.json",
+                                   "results": results})
+    complete_count = sum(item.get("complete", False) for item in results)
+    write_json(manifest_path, {
+        "batch_plan": "batch_plan.json",
+        "results": results,
+        "complete_combinations": complete_count,
+        "total_combinations": len(results),
+    })
+    print(f"BATCH_COMPLETE_COMBINATIONS {complete_count}/{len(results)}", flush=True)
+    if not args.no_plot:
+        plotter = ROOT / "scripts" / "plot_tcc_busy_preamble_batch.py"
+        plot_log = out_dir / "plotting.log"
+        with plot_log.open("w", encoding="utf-8") as log:
+            result = subprocess.run([sys.executable, str(plotter), str(out_dir)],
+                                    cwd=ROOT, stdout=log, stderr=subprocess.STDOUT,
+                                    text=True)
+        print(f"PLOTTING_EXIT {result.returncode}: {plot_log}", flush=True)
+        if result.returncode:
+            return 1
+    print(f"Batch directory: {out_dir}", flush=True)
+    return 0 if complete_count == len(results) else 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
