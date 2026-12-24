@@ -217,6 +217,10 @@ def decode_runs(runs: list[dict], lanes: int) -> list[dict]:
         confident = minimum_lane_margin > 0 and minimum_position_margin > 0
         thresholds = []
         active_is_higher = []
+        median_highs = []
+        median_lows = []
+        median_thresholds = []
+        median_active_is_higher = []
         for lane in range(lanes):
             position = assignment[lane]
             high = centers_high[lane][position]
@@ -225,27 +229,46 @@ def decode_runs(runs: list[dict], lanes: int) -> list[dict]:
                 raise ValueError(f"{run['run_id']}: missing calibration for lane{lane}")
             thresholds.append((high + low) / 2.0)
             active_is_higher.append(high >= low)
+            high_values = [features[position][index] for index in cal_indices
+                           if features[position][index] is not None and codes[lane][index] == 1]
+            low_values = [features[position][index] for index in cal_indices
+                          if features[position][index] is not None and codes[lane][index] == 0]
+            median_high = float(statistics.median(high_values))
+            median_low = float(statistics.median(low_values))
+            median_highs.append(median_high)
+            median_lows.append(median_low)
+            median_thresholds.append((median_high + median_low) / 2.0)
+            median_active_is_higher.append(median_high >= median_low)
         lane_errors = [0] * lanes
+        median_lane_errors = [0] * lanes
         lane_slots = [0] * lanes
-        symbol_errors = symbol_slots = 0
+        symbol_errors = median_symbol_errors = symbol_slots = 0
         for index, slot in enumerate(schedule):
             if slot.get("phase") != "payload":
                 continue
             predictions = []
+            median_predictions = []
             for lane in range(lanes):
                 position = assignment[lane]
                 feature = features[position][index]
                 if feature is None:
                     predictions.append(None)
+                    median_predictions.append(None)
                     continue
                 prediction = int(feature >= thresholds[lane]) if active_is_higher[lane] else int(feature <= thresholds[lane])
+                median_prediction = (int(feature >= median_thresholds[lane])
+                                     if median_active_is_higher[lane]
+                                     else int(feature <= median_thresholds[lane]))
                 predictions.append(prediction)
+                median_predictions.append(median_prediction)
                 label = int(slot["symbol"][lane])
                 lane_errors[lane] += int(prediction != label)
+                median_lane_errors[lane] += int(median_prediction != label)
                 lane_slots[lane] += 1
             if all(prediction is not None for prediction in predictions):
                 label_bits = [int(character) for character in slot["symbol"]]
                 symbol_errors += int(predictions != label_bits)
+                median_symbol_errors += int(median_predictions != label_bits)
                 symbol_slots += 1
         result = {
             "run_id": run["run_id"], "group": run["group"],
@@ -260,6 +283,9 @@ def decode_runs(runs: list[dict], lanes: int) -> list[dict]:
                                         if symbol_slots else None),
             "payload_symbol_slots": symbol_slots,
             "payload_symbol_errors": symbol_errors,
+            "median_threshold_symbol_accuracy": (1.0 - median_symbol_errors / symbol_slots
+                                                  if symbol_slots else None),
+            "median_threshold_symbol_errors": median_symbol_errors,
         }
         for lane in range(lanes):
             slots = lane_slots[lane]
@@ -274,6 +300,15 @@ def decode_runs(runs: list[dict], lanes: int) -> list[dict]:
             result[f"lane{lane}_payload_BER"] = lane_errors[lane] / slots if slots else None
             result[f"lane{lane}_payload_slots"] = slots
             result[f"lane{lane}_payload_errors"] = lane_errors[lane]
+            result[f"lane{lane}_payload_BER_median_threshold"] = (
+                median_lane_errors[lane] / slots if slots else None)
+            result[f"lane{lane}_payload_errors_median_threshold"] = median_lane_errors[lane]
+            result[f"lane{lane}_mean_high"] = centers_high[lane][assignment[lane]]
+            result[f"lane{lane}_mean_low"] = centers_low[lane][assignment[lane]]
+            result[f"lane{lane}_threshold"] = thresholds[lane]
+            result[f"lane{lane}_median_high"] = median_highs[lane]
+            result[f"lane{lane}_median_low"] = median_lows[lane]
+            result[f"lane{lane}_median_threshold"] = median_thresholds[lane]
         output.append(result)
     return output
 
