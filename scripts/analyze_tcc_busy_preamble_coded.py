@@ -239,6 +239,39 @@ def decode_runs(runs: list[dict], lanes: int) -> list[dict]:
             median_lows.append(median_low)
             median_thresholds.append((median_high + median_low) / 2.0)
             median_active_is_higher.append(median_high >= median_low)
+        # Diagnostic only: fit separation against the held-out payload labels
+        # to see whether the calibration-selected position is at least one of
+        # the positions carrying that lane.  These fields are never used by
+        # the decoder.
+        payload_indices = [index for index, slot in enumerate(schedule)
+                           if slot.get("phase") == "payload"]
+        payload_oracle_position = []
+        payload_oracle_separation = []
+        selected_payload_separation = []
+        selected_payload_mean1 = []
+        selected_payload_mean0 = []
+        for lane in range(lanes):
+            payload_scores = [0.0] * 32
+            selected_means = (None, None)
+            for position in range(32):
+                label1 = [features[position][index] for index in payload_indices
+                          if features[position][index] is not None and
+                          int(schedule[index]["symbol"][lane]) == 1]
+                label0 = [features[position][index] for index in payload_indices
+                          if features[position][index] is not None and
+                          int(schedule[index]["symbol"][lane]) == 0]
+                if len(label1) >= 2 and len(label0) >= 2:
+                    mean1 = float(statistics.fmean(label1))
+                    mean0 = float(statistics.fmean(label0))
+                    payload_scores[position] = abs(mean1 - mean0)
+                    if position == assignment[lane]:
+                        selected_means = (mean1, mean0)
+            best_position = max(range(32), key=lambda position: payload_scores[position])
+            payload_oracle_position.append(best_position)
+            payload_oracle_separation.append(payload_scores[best_position])
+            selected_payload_separation.append(payload_scores[assignment[lane]])
+            selected_payload_mean1.append(selected_means[0])
+            selected_payload_mean0.append(selected_means[1])
         lane_errors = [0] * lanes
         median_lane_errors = [0] * lanes
         lane_slots = [0] * lanes
@@ -309,6 +342,11 @@ def decode_runs(runs: list[dict], lanes: int) -> list[dict]:
             result[f"lane{lane}_median_high"] = median_highs[lane]
             result[f"lane{lane}_median_low"] = median_lows[lane]
             result[f"lane{lane}_median_threshold"] = median_thresholds[lane]
+            result[f"lane{lane}_payload_oracle_position"] = payload_oracle_position[lane]
+            result[f"lane{lane}_payload_oracle_separation_per_s"] = payload_oracle_separation[lane]
+            result[f"lane{lane}_selected_payload_separation_per_s"] = selected_payload_separation[lane]
+            result[f"lane{lane}_selected_payload_mean_label1"] = selected_payload_mean1[lane]
+            result[f"lane{lane}_selected_payload_mean_label0"] = selected_payload_mean0[lane]
         output.append(result)
     return output
 
