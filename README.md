@@ -128,6 +128,18 @@ python3 scripts/summarize_tcc_busy_preamble_batch.py results/tcc_busy_coded_batc
 
 新 coded 方案和旧 one-hot 结果不可直接混合：先看 `plan.json` 的 `preamble_design`、`preamble_slots` 和 `payload_slots`。
 
+**修复模式 `adaptive`**：coded 4 lane 的校准映射不可靠，而 16/32 lane 在长 payload 下又出现过 victim timing overrun。批量脚本新增 `--preamble-design adaptive`：1/2/4 lane 使用短 one-hot（每 lane 16 重复，仍为低开销），8 lane 保持 coded；`--high-lane-payload-slots 512` 让 16/32 lane 使用更短 payload 以降低超时概率。对应开销分别约为 3.03%/4.48%/7.25%/3.03%/5.88%/5.88%。20 ms 修复命令先用：
+
+```bash
+python3 scripts/run_tcc_busy_preamble_batch.py --preamble-design adaptive \
+  --payload-slots 1024 --high-lane-payload-slots 512 \
+  --lanes 1,2,4,8,16,32 --windows-ms 20 \
+  --device 0 --runs-per-group 4 \
+  --out results/tcc_busy_adaptive_20ms_01
+```
+
+确认 20 ms 的 4/16 lane 修复后再扩展到完整 lane × window 网格。
+
 首个 coded GPU 验证（32 lane/10 ms，4+4）见[验证记录](docs/tcc_busy_coded_32lane_10ms_validation.md)：target mapping_confident 4/4、sham 0/4；target 每 lane BER 0–3.44%，完整 32-bit 准确率中位 0.8009。真实 coded goodput 还要从 strict 聚合 bit BER 计算。
 
 ## 当前三个研究方向的进展

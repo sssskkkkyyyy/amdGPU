@@ -72,6 +72,32 @@ summary generation (roughly 90 minutes total).  `--runs-per-group 8` increases
 the number of independent runs and time further.  A quick single-point validation
 is the 32-lane 10 ms combination with `--lanes 32 --windows-ms 10`.
 
+### Adaptive repair mode
+
+The coded protocol is reliable for 8/20 ms and 32/20 ms, but the first full
+4-lane coded analysis showed wrong position assignments (payload oracle checks
+confirmed the errors), and 16-lane target runs hit victim slot overruns.  Use
+`--preamble-design adaptive` as the current repair:
+
+- lane counts 1/2/4: short one-hot, 16 repeats per lane -> 32/48/80 calibration slots;
+- lane counts 8/16/32: coded_hadamard32 -> 32 calibration slots;
+- `--high-lane-payload-slots 512` uses 512 payload slots for lanes >= 16, reducing
+  the number of slots that can hit the victim timing gate; low lanes use 1024.
+
+For the 20 ms repair sweep use:
+
+```bash
+python3 scripts/run_tcc_busy_preamble_batch.py --preamble-design adaptive \
+  --payload-slots 1024 --high-lane-payload-slots 512 \
+  --lanes 1,2,4,8,16,32 --windows-ms 20 \
+  --device 0 --runs-per-group 4 \
+  --out results/tcc_busy_adaptive_20ms_01
+```
+
+Actual per-combination overheads are 3.03% (1), 4.48% (2), 7.25% (4), 3.03% (8),
+5.88% (16), and 5.88% (32); every value is taken from the real calibration/payload
+slot counts and remains in the summary.
+
 The older one-hot protocol is still available with
 `--preamble-design one_hot_zero` (previously default, payload 64).  It was the
 source of the earlier `tcc_busy_preamble_batch_01` results and is not directly

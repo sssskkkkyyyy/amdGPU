@@ -27,9 +27,25 @@ def combo_parameters(lanes: int, window_ms: int, args: argparse.Namespace,
     period_us = min(1000, max(100, window_ms * 100))
     jitter_us = min(5000, max(250, window_ms * 500))
     dispatches = 4 * window_ms
-    preamble_slots = (32 if args.preamble_design == "coded_hadamard32"
-                      else (lanes + 1) * args.preamble_repeats)
-    run_seconds = ((preamble_slots + args.payload_slots) *
+    design = args.preamble_design
+    payload_slots = args.payload_slots
+    if design == "adaptive":
+        # Coded 4-lane calibration was unreliable; use a short per-lane
+        # one-hot calibration for low lane counts.  Keep simultaneous codes
+        # for 8+ lanes.
+        if lanes <= 4:
+            design = "one_hot_zero"
+        else:
+            design = "coded_hadamard32"
+        if lanes >= 16 and args.high_lane_payload_slots is not None:
+            payload_slots = args.high_lane_payload_slots
+    if design == "coded_hadamard32":
+        preamble_slots = 32
+        repeats = 0
+    else:
+        preamble_slots = (lanes + 1) * args.preamble_repeats
+        repeats = args.preamble_repeats
+    run_seconds = ((preamble_slots + payload_slots) *
                    window_ms / 1000.0)
     return {
         "lanes": lanes,
@@ -39,17 +55,17 @@ def combo_parameters(lanes: int, window_ms: int, args: argparse.Namespace,
         "dispatches_per_slot": dispatches,
         "ops_per_lane_dispatch": args.ops_per_lane_dispatch,
         "max_slot_jitter_us": jitter_us,
-        "preamble_design": args.preamble_design,
-        "preamble_repeats": args.preamble_repeats if args.preamble_design == "one_hot_zero" else 0,
+        "preamble_design": design,
+        "preamble_repeats": repeats,
         "preamble_slots": preamble_slots,
-        "payload_slots": args.payload_slots,
+        "payload_slots": payload_slots,
         "runs_per_group": args.runs_per_group,
         "run_seconds": run_seconds,
         "scheduled_measurement_seconds": run_seconds * 2 * args.runs_per_group,
         "combo_id": f"lanes{lanes:02d}_window{window_ms:02d}ms",
         "active_lanes_note": ("simultaneous 32-slot balanced codes; per-run mapping and thresholds"
-                              if args.preamble_design == "coded_hadamard32" else
-                              "one-hot/all-zero preamble; per-run positions and thresholds"),
+                              if design == "coded_hadamard32" else
+                              "short one-hot/all-zero calibration; per-run positions and thresholds"),
     }
 
 
@@ -76,11 +92,13 @@ def main() -> int:
                         help="comma-separated slot durations in ms; default 2,5,10,20,50")
     parser.add_argument("--runs-per-group", type=int, default=4,
                         help="target and sham runs per lane/window combination; default 4")
-    parser.add_argument("--preamble-design", choices=("one_hot_zero", "coded_hadamard32"),
+    parser.add_argument("--preamble-design", choices=("one_hot_zero", "coded_hadamard32", "adaptive"),
                         default="one_hot_zero")
     parser.add_argument("--preamble-repeats", type=int, default=16)
     parser.add_argument("--payload-slots", type=int, default=None,
-                        help="default 64 for one_hot_zero, 1024 for coded_hadamard32")
+                        help="default 64 for one_hot_zero, 1024 for coded/adaptive")
+    parser.add_argument("--high-lane-payload-slots", type=int, default=None,
+                        help="adaptive mode: payload slots for lanes >= 16")
     parser.add_argument("--ops-per-lane-dispatch", type=int, default=16384)
     parser.add_argument("--base-seed", type=int, default=20261228)
     parser.add_argument("--max-attempts", type=int, default=2,
@@ -100,12 +118,15 @@ def main() -> int:
     if args.runs_per_group < 2:
         parser.error("--runs-per-group must be >= 2")
     if args.payload_slots is None:
-        args.payload_slots = 1024 if args.preamble_design == "coded_hadamard32" else 64
-    if args.preamble_design == "one_hot_zero" and (
+        args.payload_slots = 1024 if args.preamble_design in ("coded_hadamard32", "adaptive") else 64
+    if args.preamble_design in ("one_hot_zero", "adaptive") and (
             args.preamble_repeats < 8 or args.preamble_repeats % 2):
         parser.error("--preamble-repeats must be even and >= 8")
     if args.payload_slots < 32 or args.payload_slots % 2:
         parser.error("--payload-slots must be even and >= 32")
+    if args.high_lane_payload_slots is not None and (
+            args.high_lane_payload_slots < 32 or args.high_lane_payload_slots % 2):
+        parser.error("--high-lane-payload-slots must be even and >= 32")
     if args.max_attempts < 1:
         parser.error("--max-attempts must be >= 1")
 
@@ -127,8 +148,9 @@ def main() -> int:
         "windows_ms": windows_list,
         "runs_per_group": args.runs_per_group,
         "preamble_design": args.preamble_design,
-        "preamble_repeats": args.preamble_repeats if args.preamble_design == "one_hot_zero" else 0,
+        "preamble_repeats": args.preamble_repeats if args.preamble_design != "coded_hadamard32" else 0,
         "payload_slots": args.payload_slots,
+        "high_lane_payload_slots": args.high_lane_payload_slots,
         "ops_per_lane_dispatch": args.ops_per_lane_dispatch,
         "base_seed": args.base_seed,
         "max_attempts": args.max_attempts,
@@ -199,9 +221,9 @@ def main() -> int:
                 "--lanes", str(combo["lanes"]),
                 "--device", str(args.device),
                 "--runs-per-group", str(args.runs_per_group),
-                "--preamble-design", str(args.preamble_design),
-                "--preamble-repeats", str(args.preamble_repeats),
-                "--payload-slots", str(args.payload_slots),
+                "--preamble-design", str(combo["preamble_design"]),
+                "--preamble-repeats", str(combo["preamble_repeats"]),
+                "--payload-slots", str(combo["payload_slots"]),
                 "--slot-ms", str(combo["window_ms"]),
                 "--period-us", str(combo["period_us"]),
                 "--ops-per-lane-dispatch", str(args.ops_per_lane_dispatch),
