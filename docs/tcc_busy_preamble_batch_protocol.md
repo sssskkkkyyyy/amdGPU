@@ -79,8 +79,8 @@ The coded protocol is reliable for 8/20 ms and 32/20 ms, but the first full
 confirmed the errors), and 16-lane target runs hit victim slot overruns.  Use
 `--preamble-design adaptive` as the current repair:
 
-- lane counts 1/2/4: short one-hot, 16 repeats per lane -> 32/48/80 calibration slots;
-- lane counts 8/16/32: coded_hadamard32 -> 32 calibration slots;
+- lane count 4 only: short one-hot, 16 repeats per lane -> 80 calibration slots;
+- lane counts 1/2/8/16/32: coded_hadamard32 -> 32 calibration slots;
 - `--high-lane-payload-slots 512` uses 512 payload slots for lanes >= 16, reducing
   the number of slots that can hit the victim timing gate; low lanes use 1024.
 
@@ -94,7 +94,7 @@ python3 scripts/run_tcc_busy_preamble_batch.py --preamble-design adaptive \
   --out results/tcc_busy_adaptive_20ms_01
 ```
 
-Actual per-combination overheads are 3.03% (1), 4.48% (2), 7.25% (4), 3.03% (8),
+Actual per-combination overheads are 3.03% (1), 3.03% (2), 7.25% (4), 3.03% (8),
 5.88% (16), and 5.88% (32); every value is taken from the real calibration/payload
 slot counts and remains in the summary.
 

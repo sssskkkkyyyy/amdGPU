@@ -30,10 +30,10 @@ def combo_parameters(lanes: int, window_ms: int, args: argparse.Namespace,
     design = args.preamble_design
     payload_slots = args.payload_slots
     if design == "adaptive":
-        # Coded 4-lane calibration was unreliable; use a short per-lane
-        # one-hot calibration for low lane counts.  Keep simultaneous codes
-        # for 8+ lanes.
-        if lanes <= 4:
+        # Coded 1/2-lane calibration already worked; only the 4-lane
+        # calibration showed wrong position assignments.  Use short one-hot
+        # calibration only at 4 lanes and keep simultaneous codes elsewhere.
+        if lanes == 4:
             design = "one_hot_zero"
         else:
             design = "coded_hadamard32"
