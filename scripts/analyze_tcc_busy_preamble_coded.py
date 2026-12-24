@@ -263,8 +263,14 @@ def decode_runs(runs: list[dict], lanes: int) -> list[dict]:
         }
         for lane in range(lanes):
             slots = lane_slots[lane]
+            ranked = sorted(range(32), key=lambda position: scores[lane][position],
+                            reverse=True)
             result[f"lane{lane}_position"] = assignment[lane]
             result[f"lane{lane}_separation_per_s"] = scores[lane][assignment[lane]]
+            result[f"lane{lane}_top_candidate_position"] = ranked[0]
+            result[f"lane{lane}_top_candidate_separation_per_s"] = scores[lane][ranked[0]]
+            result[f"lane{lane}_second_candidate_position"] = ranked[1]
+            result[f"lane{lane}_second_candidate_separation_per_s"] = scores[lane][ranked[1]]
             result[f"lane{lane}_payload_BER"] = lane_errors[lane] / slots if slots else None
             result[f"lane{lane}_payload_slots"] = slots
             result[f"lane{lane}_payload_errors"] = lane_errors[lane]
