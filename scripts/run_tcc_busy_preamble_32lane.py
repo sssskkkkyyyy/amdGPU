@@ -244,6 +244,12 @@ def main() -> int:
                   file=sys.stderr)
             return 2
         try:
+            previous_plan = json.loads((out_dir / "plan.json").read_text(encoding="utf-8"))
+            previous_design = previous_plan.get("preamble_design", "one_hot_zero")
+            if previous_design != plan.get("preamble_design", "one_hot_zero"):
+                raise ValueError(
+                    f"calibration mode changed: existing {previous_design!r}, "
+                    f"requested {plan.get('preamble_design')!r}")
             run_order, preamble_seeds = multi.resume_plan(out_dir, plan)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
             print(f"RESUME_REJECTED: {exc}", file=sys.stderr)

@@ -190,6 +190,8 @@ def main() -> int:
                 previous_value = "one_hot_zero"  # plans written before coded mode
             if previous_value != batch_plan.get(key):
                 mismatches.append(key)
+        if existing_plan.get("combos") != batch_plan.get("combos"):
+            mismatches.append("combos")
         if mismatches:
             print("BATCH_PLAN_MISMATCH: " + ", ".join(mismatches), file=sys.stderr)
             return 2
