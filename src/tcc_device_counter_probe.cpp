@@ -261,12 +261,34 @@ extern "C" rocprofiler_tool_configure_result_t* rocprofiler_configure(
 
 namespace {
 
-double wait_for_start_file(const std::string& path) {
+struct StartTime {
+  double wall_epoch;
+  double steady_epoch;
+  bool has_steady;
+};
+
+StartTime wait_for_start_file(const std::string& path) {
   for (;;) {
     std::ifstream input(path);
-    double start = 0.0;
-    if (input >> start) return start;
+    double wall_epoch = 0.0;
+    double steady_epoch = 0.0;
+    if (input >> wall_epoch) {
+      const bool has_steady = static_cast<bool>(input >> steady_epoch);
+      return {wall_epoch, steady_epoch, has_steady};
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+}
+
+void wait_until_steady(std::chrono::steady_clock::time_point target) {
+  for (;;) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= target) return;
+    if (target - now > std::chrono::milliseconds(1)) {
+      std::this_thread::sleep_until(target - std::chrono::milliseconds(1));
+    } else {
+      std::this_thread::yield();
+    }
   }
 }
 
@@ -561,14 +583,27 @@ int main(int argc, char** argv) {
   ready << "ready\n";
   ready.close();
 
-  const double start_epoch = wait_for_start_file(start_path);
-  const auto start = std::chrono::system_clock::time_point(
-      std::chrono::duration_cast<std::chrono::system_clock::duration>(
-          std::chrono::duration<double>(start_epoch)));
-  std::this_thread::sleep_until(start);
-  const auto end = start + std::chrono::duration_cast<
-                                std::chrono::system_clock::duration>(
-                                std::chrono::duration<double>(seconds));
+  const StartTime start_time = wait_for_start_file(start_path);
+  const double start_epoch = start_time.wall_epoch;
+  const auto steady_now = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point start_steady;
+  if (start_time.has_steady) {
+    start_steady = std::chrono::steady_clock::time_point(
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(start_time.steady_epoch)));
+  } else {
+    // Backward compatibility with old single-number start files.
+    const double wall_now = static_cast<double>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count()) / 1e9;
+    start_steady = steady_now + std::chrono::duration_cast<
+        std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(start_epoch - wall_now));
+  }
+  wait_until_steady(start_steady);
+  const auto end = start_steady + std::chrono::duration_cast<
+                                  std::chrono::steady_clock::duration>(
+                                  std::chrono::duration<double>(seconds));
 
   std::atomic<int> worker_status{0};
   std::thread local_worker;
@@ -583,7 +618,7 @@ int main(int argc, char** argv) {
       std::max<size_t>(256, g_counter_names.size() * 64));
   uint64_t sample = 0;
   std::chrono::steady_clock::time_point previous_sample_begin{};
-  while (std::chrono::system_clock::now() < end) {
+  while (std::chrono::steady_clock::now() < end) {
     const auto sample_begin_steady = std::chrono::steady_clock::now();
     const auto sample_begin_steady_ns =
         std::chrono::duration_cast<std::chrono::nanoseconds>(

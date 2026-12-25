@@ -48,11 +48,22 @@ int64_t epoch_ns() {
       .count();
 }
 
-void wait_until(double epoch_seconds_value) {
-  const auto target = std::chrono::system_clock::time_point(
-      std::chrono::duration_cast<std::chrono::system_clock::duration>(
-          std::chrono::duration<double>(epoch_seconds_value)));
-  std::this_thread::sleep_until(target);
+struct StartTime {
+  double wall_epoch;
+  double steady_epoch;
+  bool has_steady;
+};
+
+void wait_until_steady(std::chrono::steady_clock::time_point target) {
+  for (;;) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= target) return;
+    if (target - now > std::chrono::milliseconds(1)) {
+      std::this_thread::sleep_until(target - std::chrono::milliseconds(1));
+    } else {
+      std::this_thread::yield();
+    }
+  }
 }
 
 bool read_schedule(const std::string& path, std::vector<Slot>& slots,
@@ -83,11 +94,15 @@ bool read_schedule(const std::string& path, std::vector<Slot>& slots,
   return !slots.empty() && lanes >= 1;
 }
 
-double wait_for_start_file(const std::string& path) {
+StartTime wait_for_start_file(const std::string& path) {
   for (;;) {
     std::ifstream input(path);
-    double start = 0.0;
-    if (input >> start) return start;
+    double wall_epoch = 0.0;
+    double steady_epoch = 0.0;
+    if (input >> wall_epoch) {
+      const bool has_steady = static_cast<bool>(input >> steady_epoch);
+      return {wall_epoch, steady_epoch, has_steady};
+    }
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
 }
@@ -175,8 +190,21 @@ int main(int argc, char** argv) {
   std::ofstream ready(argv[5]);
   ready << "ready\n";
   ready.close();
-  const double start_epoch = wait_for_start_file(argv[4]);
-  wait_until(start_epoch);
+  const StartTime start_time = wait_for_start_file(argv[4]);
+  const auto steady_now = std::chrono::steady_clock::now();
+  std::chrono::steady_clock::time_point start_steady;
+  if (start_time.has_steady) {
+    start_steady = std::chrono::steady_clock::time_point(
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::duration<double>(start_time.steady_epoch)));
+  } else {
+    // Backward compatibility with old single-number start files.
+    const double wall_now = static_cast<double>(epoch_ns()) / 1e9;
+    start_steady = steady_now + std::chrono::duration_cast<
+        std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(start_time.wall_epoch - wall_now));
+  }
+  wait_until_steady(start_steady);
 
   std::ofstream log(argv[6], std::ios::out | std::ios::trunc);
   if (!log) {
@@ -191,11 +219,15 @@ int main(int argc, char** argv) {
   log << '\n';
 
   uint64_t expected_ops[kMaxLanes] = {0, 0, 0, 0};
-  double slot_start = start_epoch;
+  double slot_start = start_time.wall_epoch;
+  auto slot_start_steady = start_steady;
   for (size_t slot_index = 0; slot_index < slots.size(); ++slot_index) {
     const Slot& slot = slots[slot_index];
     const double slot_end = slot_start + slot.seconds;
-    wait_until(slot_start);
+    const auto slot_end_steady = slot_start_steady + std::chrono::duration_cast<
+        std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(slot.seconds));
+    wait_until_steady(slot_start_steady);
     const int64_t begin_ns = epoch_ns();
     unsigned int lane_mask = 0;
     for (unsigned int lane = 0; lane < lanes; ++lane) {
@@ -210,10 +242,10 @@ int main(int argc, char** argv) {
           slot.seconds / dispatches_per_slot);
       for (unsigned int dispatch = 0; dispatch < dispatches_per_slot;
            ++dispatch) {
-        wait_until(slot_start +
-                   std::chrono::duration<double>(interval.count() *
-                                                 (dispatch + 0.5))
-                       .count());
+        wait_until_steady(
+            slot_start_steady + std::chrono::duration_cast<
+                std::chrono::steady_clock::duration>(
+                interval * (dispatch + 0.5)));
         const unsigned int blocks =
             (ops_per_lane + kThreads - 1) / kThreads;
         hipLaunchKernelGGL(atomic_masked, dim3(blocks), dim3(kThreads), 0, 0,
@@ -234,7 +266,7 @@ int main(int argc, char** argv) {
                                .count();
     for (unsigned int lane = 0; lane < lanes; ++lane)
       expected_ops[lane] += lane_ops[lane];
-    wait_until(slot_end);
+    wait_until_steady(slot_end_steady);
     const int64_t end_ns = epoch_ns();
     const double lateness_us =
         std::max(0.0, (static_cast<double>(end_ns) - slot_end * 1e9) / 1000.0);
@@ -252,6 +284,7 @@ int main(int argc, char** argv) {
       return 9;
     }
     slot_start = slot_end;
+    slot_start_steady = slot_end_steady;
   }
 
   for (unsigned int lane = 0; lane < lanes; ++lane) {

@@ -195,8 +195,12 @@ def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
                                       stdout=victim_log,
                                       stderr=subprocess.STDOUT)
             pilot.wait_ready(victim_ready, victim, 120, "victim process")
-            start_epoch = time.time() + 3.0
-            start_path.write_text(f"{start_epoch:.9f}\n", encoding="utf-8")
+            wall_now = time.time()
+            steady_now = time.monotonic()
+            start_epoch = wall_now + 3.0
+            start_steady = steady_now + 3.0
+            start_path.write_text(
+                f"{start_epoch:.9f} {start_steady:.9f}\n", encoding="utf-8")
             timeout = monitor_seconds + 120.0
             monitor_code = monitor.wait(timeout=timeout)
             victim_code = victim.wait(timeout=timeout)
