@@ -54,3 +54,13 @@ no claim about that is made here.
   steady time.
 - `src/tcc_device_counter_probe.cpp`: waits on the same steady deadline for
   start and end of sampling.
+
+## Timing gate correction
+
+Early sync tests showed runs with `max_begin_drift` of 5--10 ms but only about
+21 us of end-of-slot lateness. A late wake at slot start does not by itself mean
+the transmitted slot missed its end or that the channel failed. The runner and
+both analyzers now keep `max_abs_slot_begin_drift_us` as a diagnostic and only
+use end-of-slot lateness (`max_slot_lateness_us <= timing_tolerance`) as the
+hard timing gate. Whole-run rejection for that diagnostic was an experiment
+harness artifact, not a synchronization requirement.

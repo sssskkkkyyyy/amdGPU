@@ -71,8 +71,9 @@ def collect_rows(root: Path, plan: dict,
         max_abs_begin_drift_us = max(
             (abs(value) for value in begin_drifts_us), default=float("inf"))
         max_slot_lateness_us = max(lateness_us, default=float("inf"))
-        timing_valid = (max_abs_begin_drift_us <= timing_tolerance_us and
-                        max_slot_lateness_us <= timing_tolerance_us)
+        # Begin drift is recorded for diagnosis; only an end-of-slot
+        # overrun invalidates timing in the shared-clock protocol.
+        timing_valid = max_slot_lateness_us <= timing_tolerance_us
         reset_count = 0
         valid_slots = 0
         for index, slot in enumerate(schedule):

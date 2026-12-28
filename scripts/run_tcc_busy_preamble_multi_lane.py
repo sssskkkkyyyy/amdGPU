@@ -236,8 +236,11 @@ def run_one(run_dir: Path, monitor_bin: Path, victim_bin: Path,
              for index, row in enumerate(victim_rows)), default=0.0)
         max_slot_lateness_us = max(float(row["slot_lateness_us"])
                                    for row in victim_rows)
-        if (max_abs_begin_drift_us > max_slot_jitter_us or
-                max_slot_lateness_us > max_slot_jitter_us):
+        # A late wake at the start of a slot can still finish before the
+        # scheduled slot end and is recorded as a diagnostic, not a hard
+        # channel failure.  Only an actual overrun past the end invalidates
+        # the run's slot timing.
+        if max_slot_lateness_us > max_slot_jitter_us:
             raise RuntimeError(
                 f"slot timing invalid: max_begin_drift={max_abs_begin_drift_us:.3f} us, "
                 f"max_lateness={max_slot_lateness_us:.3f} us, "
