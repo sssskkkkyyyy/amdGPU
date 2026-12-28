@@ -28,7 +28,8 @@ def combo_parameters(lanes: int, window_ms: int, args: argparse.Namespace,
     jitter_us = min(5000, max(250, window_ms * 500))
     dispatches = 4 * window_ms
     design = args.preamble_design
-    payload_slots = args.payload_slots
+    payload_slots = (args.total_payload_bits // lanes
+                     if args.total_payload_bits is not None else args.payload_slots)
     if design == "adaptive":
         # Coded 1/2-lane calibration already worked; only the 4-lane
         # calibration showed wrong position assignments.  Use short one-hot
@@ -37,7 +38,8 @@ def combo_parameters(lanes: int, window_ms: int, args: argparse.Namespace,
             design = "one_hot_zero"
         else:
             design = "coded_hadamard32"
-        if lanes >= 16 and args.high_lane_payload_slots is not None:
+        if (lanes >= 16 and args.high_lane_payload_slots is not None and
+                args.total_payload_bits is None):
             payload_slots = args.high_lane_payload_slots
     if design == "coded_hadamard32":
         preamble_slots = 32
@@ -97,6 +99,8 @@ def main() -> int:
     parser.add_argument("--preamble-repeats", type=int, default=16)
     parser.add_argument("--payload-slots", type=int, default=None,
                         help="default 64 for one_hot_zero, 1024 for coded/adaptive")
+    parser.add_argument("--total-payload-bits", type=int, default=None,
+                        help="if set, payload_slots = total_payload_bits / lanes for every lane count")
     parser.add_argument("--high-lane-payload-slots", type=int, default=None,
                         help="adaptive mode: payload slots for lanes >= 16")
     parser.add_argument("--ops-per-lane-dispatch", type=int, default=16384)
@@ -127,6 +131,11 @@ def main() -> int:
     if args.high_lane_payload_slots is not None and (
             args.high_lane_payload_slots < 32 or args.high_lane_payload_slots % 2):
         parser.error("--high-lane-payload-slots must be even and >= 32")
+    if args.total_payload_bits is not None:
+        if args.total_payload_bits <= 0:
+            parser.error("--total-payload-bits must be positive")
+        if any(args.total_payload_bits % lanes for lanes in lanes_list):
+            parser.error("--total-payload-bits must be divisible by every requested lane count")
     if args.max_attempts < 1:
         parser.error("--max-attempts must be >= 1")
 
@@ -149,7 +158,8 @@ def main() -> int:
         "runs_per_group": args.runs_per_group,
         "preamble_design": args.preamble_design,
         "preamble_repeats": args.preamble_repeats if args.preamble_design != "coded_hadamard32" else 0,
-        "payload_slots": args.payload_slots,
+        "payload_slots": None if args.total_payload_bits is not None else args.payload_slots,
+        "total_payload_bits": args.total_payload_bits,
         "high_lane_payload_slots": args.high_lane_payload_slots,
         "ops_per_lane_dispatch": args.ops_per_lane_dispatch,
         "base_seed": args.base_seed,
@@ -157,7 +167,7 @@ def main() -> int:
         "combos": combos,
         "total_scheduled_measurement_seconds": sum(
             combo["scheduled_measurement_seconds"] for combo in combos),
-        "sync_assumption": "The coded_hadamard32 protocol calibrates all lanes concurrently in 32 slots and pays the real calibration overhead. Rates in target_goodput/amortized include that overhead. one_hot_zero retains its older per-lane pilot and overhead.",
+        "sync_assumption": "Slot timing uses a shared monotonic future start. Calibration is a fixed setup cost: primary payload-only bandwidth/goodput exclude it; target_goodput/amortized fields still retain the counted-calibration diagnostic. When --total-payload-bits is set, each run sends the same total payload bits and payload_slots = total/lanes.",
         "definitions": {
             "window_ms": "symbol slot duration",
             "raw_payload_bps": "lanes / (window_ms / 1000)",

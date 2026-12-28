@@ -104,7 +104,7 @@ python3 scripts/run_tcc_busy_preamble_32lane.py --lanes 32 --device 0 \
 
 新增[批量实验与绘图脚本说明](docs/tcc_busy_preamble_batch_protocol.md)。扫描组合为 1/2/4/8/16/32 lanes × 2/5/10/20/50 ms，共 30 个组合；每个组合默认 4 target + 4 sham 个 screening run、16384 atomic/lane/dispatch。每 lane 的 atomic rate 固定在 65.536 M/s；窗口 2 ms 时采样间隔自动用 200 us、5 ms 用 500 us，10/20/50 ms 用 1 ms。
 
-**低开销校准（新推荐）**：旧的 one-hot 32 路方案需要 528 个 preamble slot，占 64-slot payload 的绝大部分时间。新 `coded_hadamard32` 方案让所有 lane 同时发送 32 个公开的平衡二进制码：每 lane 有 16 个高、16 个低校准 slot，接收端按码字相关一次性解出位置映射和各 lane 阈值。随后发送长 payload（默认 1024 slot）；32 路 10 ms 的总 slot 为 `32 + 1024 = 1056`，校准开销仅 `32/1056 = 3.03%`，且真实计入时间。旧 one-hot 代码仍通过 `--preamble-design one_hot_zero` 保留，用于历史复现。
+**低开销校准（新推荐）**：旧的 one-hot 32 路方案需要 528 个 preamble slot，占 64-slot payload 的绝大部分时间。新 `coded_hadamard32` 方案让所有 lane 同时发送 32 个公开的平衡二进制码：每 lane 有 16 个高、16 个低校准 slot，接收端按码字相关一次性解出位置映射和各 lane 阈值。随后发送长 payload（默认 1024 slot）。当前实验模型把一次性校准视为固定 setup cost；主带宽/吞吐只计 payload，校准 slot 数仍保留在 `preamble_slots` 和 `calibration_overhead_fraction` 中作诊断。旧 one-hot 代码仍通过 `--preamble-design one_hot_zero` 保留，用于历史复现。
 
 ```bash
 python3 scripts/run_tcc_busy_preamble_batch.py --plan-only
@@ -124,7 +124,7 @@ python3 scripts/summarize_tcc_busy_preamble_batch.py results/tcc_busy_coded_batc
 
 旧 one-hot/64-slot 4+4 的测量时间约 17.3 分钟；coded/1024-slot 4+4 的 scheduled measurement 约 73.5 分钟，加上构建和启动预计约 90 分钟。`--runs-per-group 8` 会进一步增加独立 run 数。
 
-主图现在按**实际使用的协议开销**报告：raw payload bandwidth = `lanes / window`；calibrated bandwidth = `lanes * payload_slots / ((preamble_slots + payload_slots) * window)`；main goodput = calibrated bandwidth × (1 − strict bit BER)。strict BER 只聚合 `selected_positions_bijective=True` 的 target runs。新 coded 方案的 32 路 10 ms 数值约为 raw 3200 bit/s、calibrated 3103 bit/s、扣 BER 后约 3084 bit/s；旧的 528-slot one-hot 对应约 346 bit/s，二者不能混为同一协议曲线。
+当前按“校准是固定 setup cost、忽略不计入带宽”的论文假设报告：payload bandwidth = `lanes / window`；payload goodput = payload bandwidth × (1 − strict bit BER)。strict BER 只聚合 `selected_positions_bijective=True` 的 target runs。`amortized_bps` 和 `target_goodput_bps` 仍保留有限跑数下的计校准诊断值。新 `--total-payload-bits B` 模式固定每个 run 的 payload 总比特数，`payload_slots = B / lanes`；先用 `B=16384`，见[固定总比特协议](docs/tcc_busy_fixed_total_bits_protocol.md)。
 
 新 coded 方案和旧 one-hot 结果不可直接混合：先看 `plan.json` 的 `preamble_design`、`preamble_slots` 和 `payload_slots`。
 
