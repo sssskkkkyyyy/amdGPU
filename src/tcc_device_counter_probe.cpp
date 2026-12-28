@@ -280,7 +280,12 @@ StartTime wait_for_start_file(const std::string& path) {
   }
 }
 
-void wait_until_steady(std::chrono::steady_clock::time_point target) {
+void wait_until_steady(std::chrono::steady_clock::time_point target,
+                       bool spin_last_millisecond) {
+  if (!spin_last_millisecond) {
+    std::this_thread::sleep_until(target);
+    return;
+  }
   for (;;) {
     const auto now = std::chrono::steady_clock::now();
     if (now >= target) return;
@@ -600,7 +605,7 @@ int main(int argc, char** argv) {
         std::chrono::steady_clock::duration>(
         std::chrono::duration<double>(start_epoch - wall_now));
   }
-  wait_until_steady(start_steady);
+  wait_until_steady(start_steady, true);
   const auto end = start_steady + std::chrono::duration_cast<
                                   std::chrono::steady_clock::duration>(
                                   std::chrono::duration<double>(seconds));

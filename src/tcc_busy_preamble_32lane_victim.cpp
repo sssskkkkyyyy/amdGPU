@@ -54,7 +54,12 @@ struct StartTime {
   bool has_steady;
 };
 
-void wait_until_steady(std::chrono::steady_clock::time_point target) {
+void wait_until_steady(std::chrono::steady_clock::time_point target,
+                       bool spin_last_millisecond) {
+  if (!spin_last_millisecond) {
+    std::this_thread::sleep_until(target);
+    return;
+  }
   for (;;) {
     const auto now = std::chrono::steady_clock::now();
     if (now >= target) return;
@@ -204,7 +209,7 @@ int main(int argc, char** argv) {
         std::chrono::steady_clock::duration>(
         std::chrono::duration<double>(start_time.wall_epoch - wall_now));
   }
-  wait_until_steady(start_steady);
+  wait_until_steady(start_steady, true);
 
   std::ofstream log(argv[6], std::ios::out | std::ios::trunc);
   if (!log) {
@@ -227,7 +232,7 @@ int main(int argc, char** argv) {
     const auto slot_end_steady = slot_start_steady + std::chrono::duration_cast<
         std::chrono::steady_clock::duration>(
         std::chrono::duration<double>(slot.seconds));
-    wait_until_steady(slot_start_steady);
+    wait_until_steady(slot_start_steady, true);
     const int64_t begin_ns = epoch_ns();
     unsigned int lane_mask = 0;
     for (unsigned int lane = 0; lane < lanes; ++lane) {
@@ -245,7 +250,8 @@ int main(int argc, char** argv) {
         wait_until_steady(
             slot_start_steady + std::chrono::duration_cast<
                 std::chrono::steady_clock::duration>(
-                interval * (dispatch + 0.5)));
+                interval * (dispatch + 0.5)),
+            false);
         const unsigned int blocks =
             (ops_per_lane + kThreads - 1) / kThreads;
         hipLaunchKernelGGL(atomic_masked, dim3(blocks), dim3(kThreads), 0, 0,
@@ -266,7 +272,7 @@ int main(int argc, char** argv) {
                                .count();
     for (unsigned int lane = 0; lane < lanes; ++lane)
       expected_ops[lane] += lane_ops[lane];
-    wait_until_steady(slot_end_steady);
+    wait_until_steady(slot_end_steady, true);
     const int64_t end_ns = epoch_ns();
     const double lateness_us =
         std::max(0.0, (static_cast<double>(end_ns) - slot_end * 1e9) / 1000.0);

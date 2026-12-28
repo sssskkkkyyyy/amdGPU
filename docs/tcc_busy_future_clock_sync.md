@@ -20,8 +20,11 @@ the per-allocation position/threshold calibration.
 4. The victim and monitor read both and wait on `std::chrono::steady_clock`
    for `steady_start`.
 5. The victim's per-slot begins, dispatch times, and slot ends are also
-   scheduled on `steady_clock`. The final 1 ms of each wait is a short
-   `yield`-spin instead of a long `sleep_until`, reducing wake-up overshoot.
+   scheduled on `steady_clock`. The final 1 ms of the start and slot-boundary
+   waits is a short `yield`-spin instead of a long `sleep_until`, reducing
+   wake-up overshoot. Per-dispatch waits use ordinary `sleep_until`; spinning
+   inside every 0.25 ms dispatch interval would burn the CPU for the whole
+   slot and was fixed after the first sync test showed target-only failures.
 6. The monitor's sampling end time is also on `steady_clock`.
 7. Wall-clock (`system_clock`) timestamps remain in `samples.csv` and
    `victim.csv` so existing analysis and `start_epoch` metadata still work.
