@@ -108,3 +108,13 @@ the monitor.log for one failed counter to verify that all four kernels were
 actually dispatched and to see the collection error type.
 
 Raw summary: `results/tcc_counter_scope_screen_02/counter_scope_analysis/`.
+
+
+## Follow-up status
+
+The screen-02 result is exploratory: only two runs per counter, no sham runs,
+and no automatic dispatch verification were available. The
+larger confirmation campaign with matched sham controls and victim dispatch
+verification is described in
+`docs/tcc_counter_scope_confirm_protocol.md`. Until that runs, the status
+above should not be used as the final reverse-engineering conclusion.

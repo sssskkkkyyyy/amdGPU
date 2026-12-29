@@ -196,7 +196,23 @@ python3 scripts/analyze_tcc_workload_fingerprint_v2.py \
 
 **v2 真实结果**：108/108 run，538 个 200 ms 窗口，按整个 run 分组。九类 `busy_only` 96.28%、`busy_fraction` 99.07%、`all3` 99.07%（macro-F1 0.9908）；run-level all3 107/108。主要增益来自 `TCC_BUSY/TCC_CYCLE` busy fraction；EA level 单独 85.1% 但在 busy+fraction 之上无额外增益。注意 v1（fast-instances 单 counter）与 v2（多 counter 非 fast）的 idle TCC_BUSY 基线差异很大（约 59.2M vs 0.16M/sample），需要独立复现和采集模式对照后才能做论文强结论。详见[v2 分析](docs/tcc_workload_fingerprint_02_analysis.md)。
 
+## 计数器可见性确认（mixed + sham + dispatch 验证）
+
+screen_02 只有 2 run/counter、没有 sham，也没有自动确认 mixed victim 的 write/atomic dispatch 真的执行；因此不自动算最终逆向结论。新增确认实验：18 个有意义的 counter、`mixed` 与 `sham` 两种模式、各 4 run（144 runs），每次 mixed run 必须验证 read/write/copy/atomic dispatch >0，并用 sham 排除背景活动。详见[确认协议](docs/tcc_counter_scope_confirm_protocol.md)。
+
+```bash
+python3 scripts/run_tcc_counter_scope_confirm.py \
+  --runs-per-mode 4 --slots 16 --slot-ms 250 --period-us 20000 \
+  --device 0 --seed 20261230 --out results/tcc_counter_scope_confirm_01
+
+python3 scripts/analyze_tcc_counter_scope_confirm.py \
+  results/tcc_counter_scope_confirm_01
+```
+
+只有 mixed 全部 AUC>=0.875 且 sham AUC<0.875 才标 `confirmed_mixed_response`。
+
 ## 当前三个研究方向的进展
+
 
 
 
