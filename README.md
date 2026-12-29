@@ -163,7 +163,22 @@ python3 scripts/run_tcc_workload_fingerprint.py \
 
 **第一份真实数据的结果是负面的**：9 类 RandomForest 只有 26.3% 窗口准确率 / 0.255 macro-F1，不能当 workload 指纹成功；只有 `atomic_hist vs rest` 达到 94.2% 普通准确率（balanced accuracy 77.4%）。详见[dataset 01 分析](docs/tcc_workload_fingerprint_01_analysis.md)。下一步应加入 `TCC_READ_SECTORS`/`TCC_WRITE_SECTORS`/`TCC_IB_REQ` 等更丰富的 TCC 计数，而不是只调参。
 
+## 指纹前置门：跨进程 TCC 计数器可见性筛选
+
+在把更多计数器加入 workload 指纹前，先用混合 victim（read/write/copy/atomic）和随机 active/idle slot，对 MI200 TCC 候选计数器逐个做 **单 counter / 单 monitor session** 的 device-counting 跨进程可见性筛选；避免多 counter 同采产生复用/别名假象。详见[筛选协议](docs/tcc_counter_scope_screen_protocol.md)。
+
+```bash
+python3 scripts/run_tcc_counter_scope_screen.py \
+  --runs-per-counter 2 --slots 16 --slot-ms 250 --period-us 20000 \
+  --device 0 --out results/tcc_counter_scope_screen_01
+
+python3 scripts/analyze_tcc_counter_scope_screen.py results/tcc_counter_scope_screen_01
+```
+
+状态 `separated_all_runs` 只表示能跨进程看见；还需看 `active_median_delta` 的量级，历史 TCC_READ/TCC_REQ 虽然有小 AUC，但计数极小且疑似相同，不能当独立可用特征。
+
 ## 当前三个研究方向的进展
+
 
 
 目前三项工作进度不同。低位地址扫描 03 已完成 8/8 个独立 run：bit8 和 bit12 的 profiler ordinal 变换跨 run、跨 allocation 重复；bit9–11 会改变 profile，但没有稳定的单一 XOR 规律。该结果不是物理 TCC 编号或完整 hash 的恢复。共享 allocation 的角色反转竞争已有 8/8 run 正面机制证据；用户态 device-counting 已观察到同 UID、具备 GPU 节点访问权时另一进程的活动信号。完整分析见[低位扫描 03](docs/tcc_low_address_bits_03_analysis.md)。
