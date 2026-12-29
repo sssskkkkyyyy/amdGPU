@@ -179,7 +179,23 @@ python3 scripts/analyze_tcc_counter_scope_screen.py results/tcc_counter_scope_sc
 
 screen_02 结果（修正 TCC_COUNTERS 环境变量后）：49 个已列名 counter 中，84 个 run 完成，32 个全零，7 个采集失败，10 个有分离。真正大规模响应只有 `TCC_BUSY` 和时钟型 `TCC_CYCLE`；`TCC_EA_RDREQ_LEVEL`（约574）是唯一略有量级的额外响应；其余 TCC_REQ/READ/MISS/UC_REQ/EA_RDREQ 等只有2-4个增量且相互相同，不能独立使用。详见[screen_02 分析](docs/tcc_counter_scope_screen_02_analysis.md)。
 
+## Workload 指纹 v2：TCC_BUSY + TCC_CYCLE + TCC_EA_RDREQ_LEVEL
+
+screen_02 之后决定只使用这三个有实际跨进程信息的 counter：`TCC_BUSY`、时钟归一化项 `TCC_CYCLE`、读并发项 `TCC_EA_RDREQ_LEVEL`。v2 以同一 session 采集三项，并比较 `busy_only` / `busy_cycle` / `all3` 三组特征；详见[v2 协议](docs/tcc_workload_fingerprint_v2_protocol.md)。
+
+```bash
+python3 scripts/run_tcc_workload_fingerprint_v2.py \
+  --runs-per-class 12 --seconds 1.0 --period-us 1000 \
+  --device 0 --out results/tcc_workload_fingerprint_02
+
+python3 scripts/analyze_tcc_workload_fingerprint_v2.py \
+  results/tcc_workload_fingerprint_02
+```
+
+每个 run 输出 `trace_busy.csv`、`trace_cycle.csv`、`trace_ea_level.csv`，本地分析会给出三组特征在 9 类、atomic vs rest、idle vs active 上的比较。
+
 ## 当前三个研究方向的进展
+
 
 
 
