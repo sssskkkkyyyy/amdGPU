@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Collect labeled TCC_BUSY traces for co-resident GPU workload fingerprinting."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_WORKLOADS = (
+    "idle", "vector_add", "copy", "transpose", "reduction",
+    "gemm", "conv", "atomic_hist", "random",
+)
+
+
+def write_json(path: Path, value: object) -> None:
+    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def wait_ready(path: Path, process: subprocess.Popen, timeout_s: float, label: str) -> None:
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if path.is_file():
+            return
+        code = process.poll()
+        if code is not None:
+            raise RuntimeError(f"{label} exited {code} before ready")
+        time.sleep(0.02)
+    raise RuntimeError(f"timed out waiting for {label} ready file {path}")
+
+
+def terminate(process: subprocess.Popen | None) -> None:
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=5)
+
+
+def build(out_dir: Path) -> tuple[Path, Path]:
+    hipcc = Path(os.environ.get("HIPCC", "/opt/rocm/bin/hipcc"))
+    build_dir = ROOT / "build"
+    build_dir.mkdir(exist_ok=True)
+    monitor = build_dir / "tcc_device_counter_probe"
+    victim = build_dir / "tcc_workload_fingerprint_victim"
+    commands = [
+        [str(hipcc), "-O2", "-std=c++17",
+         str(ROOT / "src" / "tcc_device_counter_probe.cpp"),
+         "-lrocprofiler-sdk", "-lhsa-runtime64", "-o", str(monitor)],
+        [str(hipcc), "-O2", "-std=c++17",
+         str(ROOT / "src" / "tcc_workload_fingerprint_victim.cpp"),
+         "-o", str(victim)],
+    ]
+    with (out_dir / "build.log").open("w", encoding="utf-8") as log:
+        for command in commands:
+            log.write("$ " + " ".join(command) + "\n")
+            log.flush()
+            result = subprocess.run(command, cwd=ROOT, stdout=log,
+                                    stderr=subprocess.STDOUT, text=True)
+            if result.returncode:
+                raise RuntimeError(f"hipcc exited {result.returncode}; see {out_dir / 'build.log'}")
+    return monitor, victim
+
+
+def compact_trace(samples_path: Path, trace_path: Path) -> None:
+    """Convert monitor sample rows into one compact row per sample (32 slots)."""
+    samples: dict[int, tuple[int, dict[int, float]]] = {}
+    with samples_path.open(newline="", encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            if row.get("counter") != "TCC_BUSY":
+                continue
+            sample = int(row["sample"])
+            epoch_ns = int(row["epoch_ns"])
+            value = float(row["value"])
+            dimensions = row.get("dimensions", "")
+            prefix = "VECTOR_SLOT="
+            if dimensions.startswith(prefix):
+                slot = int(dimensions[len(prefix):].split(";", 1)[0])
+            else:
+                slot = int(row["record_index"])
+            if sample not in samples:
+                samples[sample] = (epoch_ns, {})
+            samples[sample][1][slot] = value
+    fields = ["sample", "epoch_ns"] + [f"slot{slot}" for slot in range(32)]
+    with trace_path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
+        writer.writeheader()
+        for sample in sorted(samples):
+            epoch_ns, values = samples[sample]
+            row = {"sample": sample, "epoch_ns": epoch_ns}
+            for slot in range(32):
+                row[f"slot{slot}"] = values.get(slot, "")
+            writer.writerow(row)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("--workloads", default=",".join(DEFAULT_WORKLOADS))
+    parser.add_argument("--runs-per-class", type=int, default=12)
+    parser.add_argument("--seconds", type=float, default=1.0)
+    parser.add_argument("--period-us", type=int, default=1000)
+    parser.add_argument("--seed", type=int, default=20261229)
+    parser.add_argument("--out", default="results/tcc_workload_fingerprint_01")
+    parser.add_argument("--plan-only", action="store_true")
+    parser.add_argument("--build-only", action="store_true")
+    parser.add_argument("--resume", action="store_true")
+    args = parser.parse_args()
+
+    workloads = [item.strip() for item in args.workloads.split(",") if item.strip()]
+    if not workloads or any(item not in DEFAULT_WORKLOADS for item in workloads):
+        parser.error("--workloads must be a comma-separated subset of " + ",".join(DEFAULT_WORKLOADS))
+    if args.seconds <= 0 or args.period_us < 100 or args.runs_per_class < 4:
+        parser.error("require seconds>0, period_us>=100, runs_per_class>=4")
+    out_dir = Path(args.out).resolve()
+    if out_dir == ROOT or ROOT not in out_dir.parents:
+        parser.error("--out must be a child of the repository")
+    plan = {
+        "experiment": out_dir.name,
+        "device": args.device,
+        "workloads": workloads,
+        "runs_per_class": args.runs_per_class,
+        "seconds": args.seconds,
+        "period_us": args.period_us,
+        "sample_period_ms": args.period_us / 1000.0,
+        "seed": args.seed,
+        "counter": "TCC_BUSY",
+        "monitor": "separate ordinary-user device counter process; TCC_BUSY; fast-instances",
+        "victim": "separate HIP process; one labelled workload class per run",
+        "threat_model": "same-host, same-account GPU access; device-level counters, not per-process attribution",
+        "start_lead_seconds": 3.0,
+        "git_commit": subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+                                     check=True, capture_output=True, text=True).stdout.strip(),
+    }
+    if args.plan_only:
+        print(json.dumps(plan, indent=2, sort_keys=True))
+        return 0
+    if os.name != "posix":
+        print("collection requires the Linux ROCm server", file=sys.stderr)
+        return 2
+    if out_dir.exists() and not args.resume:
+        print(f"output exists; use --resume or a new directory: {out_dir}", file=sys.stderr)
+        return 2
+    out_dir.mkdir(parents=True, exist_ok=True)
+    plan_path = out_dir / "plan.json"
+    if args.resume and plan_path.exists():
+        previous = json.loads(plan_path.read_text(encoding="utf-8"))
+        for key in ("device", "workloads", "runs_per_class", "seconds", "period_us", "seed"):
+            if previous.get(key) != plan.get(key):
+                print(f"RESUME_MISMATCH: {key}", file=sys.stderr)
+                return 2
+    else:
+        write_json(plan_path, plan)
+    try:
+        monitor_bin, victim_bin = build(out_dir)
+    except Exception as exc:
+        print(f"BUILD_FAILED: {exc}", file=sys.stderr)
+        return 1
+    if args.build_only:
+        print(f"BUILD_COMPLETE: {out_dir / 'build.log'}")
+        return 0
+
+    pairs = [(workload, repetition) for workload in workloads
+             for repetition in range(1, args.runs_per_class + 1)]
+    random.Random(args.seed ^ 0x51F7).shuffle(pairs)
+    results = []
+    for index, (workload, repetition) in enumerate(pairs, start=1):
+        run_id = f"r{repetition:02d}"
+        run_dir = out_dir / "runs" / workload / run_id
+        trace_path = run_dir / "trace.csv"
+        metadata_path = run_dir / "complete.json"
+        if args.resume and trace_path.is_file() and metadata_path.is_file():
+            results.append(json.loads(metadata_path.read_text(encoding="utf-8")))
+            continue
+        run_dir.mkdir(parents=True, exist_ok=True)
+        start_path = run_dir / "start_at.txt"
+        monitor_ready = run_dir / "monitor.ready"
+        victim_ready = run_dir / "workload.ready"
+        monitor_cmd = [
+            str(monitor_bin), "--device", str(args.device),
+            "--seconds", f"{args.seconds:.6f}", "--period-us", str(args.period_us),
+            "--counters", "TCC_BUSY", "--fast-instances",
+            "--out", str(run_dir / "samples.csv"),
+            "--ready-file", str(monitor_ready), "--start-file", str(start_path),
+        ]
+        victim_cmd = [str(victim_bin), str(args.device), workload,
+                      f"{args.seconds:.6f}", str(start_path), str(victim_ready),
+                      str(run_dir / "workload.csv")]
+        monitor = victim = None
+        try:
+            with (run_dir / "monitor.log").open("w", encoding="utf-8") as monitor_log, \
+                 (run_dir / "workload.log").open("w", encoding="utf-8") as workload_log:
+                monitor = subprocess.Popen(monitor_cmd, cwd=run_dir,
+                                           stdout=monitor_log, stderr=subprocess.STDOUT)
+                wait_ready(monitor_ready, monitor, 120, "monitor")
+                if workload != "idle":
+                    victim = subprocess.Popen(victim_cmd, cwd=run_dir,
+                                              stdout=workload_log, stderr=subprocess.STDOUT)
+                    wait_ready(victim_ready, victim, 120, "workload victim")
+                wall_now = time.time()
+                steady_now = time.monotonic()
+                start_epoch = wall_now + 3.0
+                start_steady = steady_now + 3.0
+                start_path.write_text(f"{start_epoch:.9f} {start_steady:.9f}\n",
+                                      encoding="utf-8")
+                timeout = args.seconds + 120.0
+                monitor_code = monitor.wait(timeout=timeout)
+                victim_code = victim.wait(timeout=timeout) if victim is not None else 0
+                if monitor_code or victim_code:
+                    raise RuntimeError(
+                        f"monitor_exit={monitor_code}, workload_exit={victim_code}")
+            compact_trace(run_dir / "samples.csv", trace_path)
+            metadata = {
+                "run_id": run_id, "workload": workload, "group": "fingerprint",
+                "seconds": args.seconds, "period_us": args.period_us,
+                "start_epoch": start_epoch, "status": "complete",
+            }
+            write_json(metadata_path, metadata)
+            results.append(metadata)
+            print(f"[{index}/{len(pairs)}] {workload}/{run_id}: complete", flush=True)
+        except Exception as exc:
+            write_json(run_dir / "failed.json", {
+                "run_id": run_id, "workload": workload, "error": str(exc),
+            })
+            print(f"[{index}/{len(pairs)}] {workload}/{run_id}: FAILED {exc}",
+                  file=sys.stderr, flush=True)
+        finally:
+            terminate(victim)
+            terminate(monitor)
+
+    complete = [item for item in results if item.get("status") == "complete"]
+    summary = {
+        "experiment": out_dir.name,
+        "workloads": workloads,
+        "runs_per_class": args.runs_per_class,
+        "seconds": args.seconds,
+        "period_us": args.period_us,
+        "completed_runs": len(complete),
+        "expected_runs": len(pairs),
+        "status": "complete" if len(complete) == len(pairs) else "partial",
+    }
+    write_json(out_dir / "dataset_summary.json", summary)
+    print(f"DATASET_COMPLETE {len(complete)}/{len(pairs)}", flush=True)
+    return 0 if len(complete) == len(pairs) else 3
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

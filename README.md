@@ -142,7 +142,27 @@ python3 scripts/run_tcc_busy_preamble_batch.py --preamble-design adaptive \
 
 首个 coded GPU 验证（32 lane/10 ms，4+4）见[验证记录](docs/tcc_busy_coded_32lane_10ms_validation.md)：target mapping_confident 4/4、sham 0/4；target 每 lane BER 0–3.44%，完整 32-bit 准确率中位 0.8009。真实 coded goodput 还要从 strict 聚合 bit BER 计算。
 
+## 侧信道第一步：TCC_BUSY workload 类型指纹
+
+侧信道先不做设备指纹，而做“同机 co-resident GPU workload 类型指纹”：用独立 TCC_BUSY monitor 采集 32 个返回值的时间序列，区分 idle、vector_add、copy、transpose、reduction、gemm、conv、atomic_hist、random 等 workload 类。详见[指纹实验协议](docs/tcc_workload_fingerprint_protocol.md)。
+
+```bash
+# 小规模 smoke test：2 classes × 4 runs × 1 s
+python3 scripts/run_tcc_workload_fingerprint.py \
+  --workloads idle,vector_add --runs-per-class 4 --seconds 1.0 \
+  --period-us 1000 --device 0 \
+  --out results/tcc_workload_fingerprint_smoke_01
+
+# 完整 9 classes × 12 runs
+python3 scripts/run_tcc_workload_fingerprint.py \
+  --runs-per-class 12 --seconds 1.0 --period-us 1000 --device 0 \
+  --out results/tcc_workload_fingerprint_01
+```
+
+采集脚本会分别启动 monitor 和 HIP workload victim，输出每 run 的 `samples.csv` 和 `trace.csv`。本地有 numpy/pandas/scikit-learn，可用 `analyze_tcc_workload_fingerprint.py` 做 permutation-invariant 特征、RandomForest 和按整个 run 分组的交叉验证；不要按窗口随机切分。
+
 ## 当前三个研究方向的进展
+
 
 目前三项工作进度不同。低位地址扫描 03 已完成 8/8 个独立 run：bit8 和 bit12 的 profiler ordinal 变换跨 run、跨 allocation 重复；bit9–11 会改变 profile，但没有稳定的单一 XOR 规律。该结果不是物理 TCC 编号或完整 hash 的恢复。共享 allocation 的角色反转竞争已有 8/8 run 正面机制证据；用户态 device-counting 已观察到同 UID、具备 GPU 节点访问权时另一进程的活动信号。完整分析见[低位扫描 03](docs/tcc_low_address_bits_03_analysis.md)。
 
