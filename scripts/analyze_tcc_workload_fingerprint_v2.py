@@ -100,6 +100,10 @@ def load_run(run_dir: Path, period_ms: float, trim_ms: float,
         total_busy = dbw.sum(axis=1)
         total_cycle = dcw.sum(axis=1)
         total_ea = dew.sum(axis=1)
+        # TCC_CYCLE occasionally returned an all-zero run in counter confirmation.
+        # Do not form a huge busy fraction from a zero clock window; drop it.
+        if float(total_cycle.sum()) <= 0.0:
+            continue
         fraction = total_busy / np.maximum(total_cycle, 1.0)
         busy_vec, busy_names = feature_vector(dbw / dt)
         bf_vec, bf_names = scalar_features(fraction)
