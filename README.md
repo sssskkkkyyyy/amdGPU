@@ -177,6 +177,8 @@ python3 scripts/analyze_tcc_counter_scope_screen.py results/tcc_counter_scope_sc
 
 状态 `separated_all_runs` 只表示能跨进程看见；还需看 `active_median_delta` 的量级，历史 TCC_READ/TCC_REQ 虽然有小 AUC，但计数极小且疑似相同，不能当独立可用特征。
 
+screen_02 结果（修正 TCC_COUNTERS 环境变量后）：49 个已列名 counter 中，84 个 run 完成，32 个全零，7 个采集失败，10 个有分离。真正大规模响应只有 `TCC_BUSY` 和时钟型 `TCC_CYCLE`；`TCC_EA_RDREQ_LEVEL`（约574）是唯一略有量级的额外响应；其余 TCC_REQ/READ/MISS/UC_REQ/EA_RDREQ 等只有2-4个增量且相互相同，不能独立使用。详见[screen_02 分析](docs/tcc_counter_scope_screen_02_analysis.md)。
+
 ## 当前三个研究方向的进展
 
 
