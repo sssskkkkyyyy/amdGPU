@@ -191,6 +191,7 @@ def main() -> int:
     ea_cols = [c for c in frame.columns if c.startswith(("ea__", "ea_raw__", "ratio__"))]
     variants = {
         "busy_only": busy_cols,
+        "busy_fraction": busy_cols + bf_cols,
         "busy_cycle": busy_cols + bf_cols + cyc_cols,
         "all3": busy_cols + bf_cols + cyc_cols + ea_cols,
     }

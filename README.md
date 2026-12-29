@@ -194,6 +194,8 @@ python3 scripts/analyze_tcc_workload_fingerprint_v2.py \
 
 每个 run 输出 `trace_busy.csv`、`trace_cycle.csv`、`trace_ea_level.csv`，本地分析会给出三组特征在 9 类、atomic vs rest、idle vs active 上的比较。
 
+**v2 真实结果**：108/108 run，538 个 200 ms 窗口，按整个 run 分组。九类 `busy_only` 96.28%、`busy_fraction` 99.07%、`all3` 99.07%（macro-F1 0.9908）；run-level all3 107/108。主要增益来自 `TCC_BUSY/TCC_CYCLE` busy fraction；EA level 单独 85.1% 但在 busy+fraction 之上无额外增益。注意 v1（fast-instances 单 counter）与 v2（多 counter 非 fast）的 idle TCC_BUSY 基线差异很大（约 59.2M vs 0.16M/sample），需要独立复现和采集模式对照后才能做论文强结论。详见[v2 分析](docs/tcc_workload_fingerprint_02_analysis.md)。
+
 ## 当前三个研究方向的进展
 
 
