@@ -211,6 +211,8 @@ python3 scripts/analyze_tcc_counter_scope_confirm.py \
 
 只有 mixed 全部 AUC>=0.875 且 sham AUC<0.875 才标 `confirmed_mixed_response`。
 
+**确认结果（confirm_01）**：144/144 run，18 counter × mixed/sham × 4。6 个 `confirmed_mixed_response`：TCC_BUSY（8.0e8 vs 6.8e4，4/4）、TCC_EA_RDREQ_LEVEL（575.75 vs 0，4/4）以及 TCC_UC_REQ/TCC_MISS/TCC_EA_RDREQ/TCC_EA_RD_UNCACHED_32B（只有2–4计数，不能当主特征）。TCC_CYCLE 3/4 mixed AUC=1、一个 run 全零；TCC_REQ/EA_RDREQ_DRAM weak，TCC_READ 未确认。8 个代表 write/atomic/hit 等 all_zero 的 counter 在 dispatch 验证通过后仍全零。详见[confirm_01 分析](docs/tcc_counter_scope_confirm_01_analysis.md)。
+
 ## 当前三个研究方向的进展
 
 
