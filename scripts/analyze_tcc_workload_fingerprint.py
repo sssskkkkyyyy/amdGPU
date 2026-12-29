@@ -10,7 +10,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestClassifier
-from sklearn.metrics import accuracy_score, classification_report, confusion_matrix, f1_score
+from sklearn.metrics import (accuracy_score, balanced_accuracy_score, classification_report,
+                             confusion_matrix, f1_score)
 from sklearn.model_selection import StratifiedGroupKFold
 
 
@@ -178,6 +179,7 @@ def main() -> int:
         model.fit(X[train], y[train])
         oof[test] = model.predict(X[test])
     accuracy = float(accuracy_score(y, oof))
+    balanced_accuracy = float(balanced_accuracy_score(y, oof))
     macro_f1 = float(f1_score(y, oof, average="macro"))
     labels = sorted(np.unique(y).tolist())
     report = classification_report(y, oof, labels=labels, digits=4, zero_division=0)
@@ -196,6 +198,7 @@ def main() -> int:
     run_frame = pd.DataFrame(run_rows)
     run_frame.to_csv(out_dir / "run_predictions.csv", index=False)
     run_accuracy = float(np.mean(run_frame["true"] == run_frame["predicted"]))
+    run_balanced_accuracy = float(balanced_accuracy_score(run_frame["true"], run_frame["predicted"]))
     model.fit(X, y)
     importance = pd.DataFrame({"feature": feature_names, "importance": model.feature_importances_})
     importance.sort_values("importance", ascending=False).to_csv(
@@ -204,7 +207,8 @@ def main() -> int:
         "dataset": str(root), "completed_runs": len(runs), "classes": labels,
         "window_ms": args.window_ms, "step_ms": args.step_ms, "trim_ms": args.trim_ms,
         "folds": folds, "windows": len(frame), "window_accuracy": accuracy,
-        "window_macro_f1": macro_f1, "run_accuracy": run_accuracy,
+        "window_balanced_accuracy": balanced_accuracy, "window_macro_f1": macro_f1,
+        "run_accuracy": run_accuracy, "run_balanced_accuracy": run_balanced_accuracy,
         "runs_evaluated": len(run_frame),
     }
     (out_dir / "results.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",

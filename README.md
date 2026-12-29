@@ -161,6 +161,8 @@ python3 scripts/run_tcc_workload_fingerprint.py \
 
 采集脚本会分别启动 monitor 和 HIP workload victim，输出每 run 的 `samples.csv` 和 `trace.csv`。本地有 numpy/pandas/scikit-learn，可用 `analyze_tcc_workload_fingerprint.py` 做 permutation-invariant 特征、RandomForest 和按整个 run 分组的交叉验证；不要按窗口随机切分。
 
+**第一份真实数据的结果是负面的**：9 类 RandomForest 只有 26.3% 窗口准确率 / 0.255 macro-F1，不能当 workload 指纹成功；只有 `atomic_hist vs rest` 达到 94.2% 普通准确率（balanced accuracy 77.4%）。详见[dataset 01 分析](docs/tcc_workload_fingerprint_01_analysis.md)。下一步应加入 `TCC_READ_SECTORS`/`TCC_WRITE_SECTORS`/`TCC_IB_REQ` 等更丰富的 TCC 计数，而不是只调参。
+
 ## 当前三个研究方向的进展
 
 
