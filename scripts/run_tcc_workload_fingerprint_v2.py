@@ -8,6 +8,7 @@ import csv
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import time
@@ -228,10 +229,18 @@ def main() -> int:
                 if monitor_code or victim_code:
                     raise RuntimeError(
                         f"monitor_exit={monitor_code}, workload_exit={victim_code}")
+            monitor_text = (run_dir / "monitor.log").read_text(encoding="utf-8", errors="replace")
+            selected = re.search(r"device_counter_ready device=(\d+)", monitor_text)
+            if selected is None:
+                raise RuntimeError("monitor log has no device_counter_ready line")
+            if int(selected.group(1)) != args.device:
+                raise RuntimeError(
+                    f"monitor selected device={selected.group(1)} but requested device={args.device}")
             compact_traces(run_dir / "samples.csv", run_dir)
             metadata = {
                 "run_id": run_id, "workload": workload, "group": "fingerprint",
                 "counters": list(COUNTERS),
+                "device": args.device,
                 "seconds": args.seconds, "period_us": args.period_us,
                 "start_epoch": start_epoch, "status": "complete",
             }
