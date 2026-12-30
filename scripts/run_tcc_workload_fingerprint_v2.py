@@ -209,6 +209,7 @@ def main() -> int:
                  (run_dir / "workload.log").open("w", encoding="utf-8") as workload_log:
                 monitor_env = os.environ.copy()
                 monitor_env["TCC_COUNTERS"] = ",".join(COUNTERS)
+                monitor_env["TCC_DEVICE_ORDINAL"] = str(args.device)
                 monitor = subprocess.Popen(monitor_cmd, cwd=run_dir,
                                            stdout=monitor_log, stderr=subprocess.STDOUT,
                                            env=monitor_env)

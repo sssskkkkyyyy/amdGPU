@@ -224,6 +224,7 @@ def main() -> int:
                 # silently turn every directory into the same measurement.
                 monitor_env = os.environ.copy()
                 monitor_env["TCC_COUNTERS"] = counter
+                monitor_env["TCC_DEVICE_ORDINAL"] = str(args.device)
                 monitor = subprocess.Popen(monitor_cmd, cwd=run_dir,
                                            stdout=monitor_log, stderr=subprocess.STDOUT,
                                            env=monitor_env)
