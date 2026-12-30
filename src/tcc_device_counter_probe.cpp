@@ -46,9 +46,6 @@ rocprofiler_buffer_id_t g_buffer{};
 rocprofiler_profile_config_id_t g_profile{};
 bool g_context_started = false;
 bool g_tool_initialized = false;
-int g_device_ordinal = device_ordinal_from_environment();
-rocprofiler_status_t g_device_profile_status = ROCPROFILER_STATUS_SUCCESS;
-std::map<uint64_t, std::string> g_counter_names;
 // The probe's force-configure callback has been observed to run before the
 // main argument parser has installed a non-default --device ordinal. The
 // environment override is available from static initialization onward, so
@@ -57,6 +54,9 @@ int device_ordinal_from_environment() {
   const char* setting = std::getenv("TCC_DEVICE_ORDINAL");
   return (setting && *setting) ? std::atoi(setting) : 0;
 }
+int g_device_ordinal = device_ordinal_from_environment();
+rocprofiler_status_t g_device_profile_status = ROCPROFILER_STATUS_SUCCESS;
+std::map<uint64_t, std::string> g_counter_names;
 std::set<std::string> g_requested_counters{
     "TCC_READ", "TCC_REQ", "TCC_BUSY"};
 
