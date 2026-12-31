@@ -237,7 +237,12 @@ python3 scripts/analyze_tcc_counter_scope_confirm.py \
 
 Warmup 生效：prefill 从 242–271ms 降到 13–15ms，decode2 从26ms降到7–13ms。但 500µs nominal 采样不稳定：r01/r04 的 monitor cadence 崩坏，18/29 与13/29 稳态窗口没有 sample；平均间隔仍0.95–1.0ms但出现多毫秒 stalls。因此正式实验不用500µs。稳定 run r02/r03 中信号仍强：busy ~29–30e9 vs idle0.16e9，busy fraction 0.546–0.548 vs0.003，谷匹配27/29、29/29。新增 `--threads`（默认4）限制 llama victim CPU 线程为 monitor 留调度余量。下一步：3B单卡、warmup4、period1000、threads4、n_predict128、5 runs。详见[07 分析](docs/token_window_07_warmup_500us_analysis.md)。
 
+## Token window 08：threads=4、1 ms、128 tokens
+
+Warmup 已生效；threads=4 仍没有把三-counter monitor 实际采样从1.42–1.47ms降到1ms，r01/r02 分别有9/8个（共125）稳态窗口0 sample。稳态 TCC_BUSY ~30–31e9 vs idle0.11e9、busy fraction ~0.58 vs0.002，信号仍强；但 token 谷/周期性在 r01/r02 很弱、r03/r04 中等、r05 强（lag4 autocorr0.74，谷匹配125/125）。因此下一步不再压三-counter 的采样周期，改为只采 TCC_BUSY + `--fast-sample` 单聚合行/sample，再试500µs。runner 已支持 `--counters` 和 `--fast-sample`。详见[08 分析](docs/token_window_08_threads_analysis.md)。
+
 ## 当前三个研究方向的进展
+
 
 
 

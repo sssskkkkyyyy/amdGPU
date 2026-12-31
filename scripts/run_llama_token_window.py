@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import re
@@ -12,10 +13,13 @@ import sys
 import time
 from pathlib import Path
 
-from run_tcc_workload_fingerprint_v2 import COUNTERS, compact_traces
-
-
 ROOT = Path(__file__).resolve().parents[1]
+COUNTERS = ("TCC_BUSY", "TCC_CYCLE", "TCC_EA_RDREQ_LEVEL")
+TRACE_NAMES = {
+    "TCC_BUSY": "trace_busy.csv",
+    "TCC_CYCLE": "trace_cycle.csv",
+    "TCC_EA_RDREQ_LEVEL": "trace_ea_level.csv",
+}
 DEFAULT_LLAMA_ROOT = Path.home() / "zht" / "amdGPU" / "llama.cpp-tcc"
 DEFAULT_MODEL = Path.home() / "zihao" / "models" / "Llama-3.2-3B-Instruct-Q8_0.gguf"
 DEFAULT_PROMPT = "Write a detailed explanation of how a GPU cache hierarchy works."
@@ -47,6 +51,43 @@ def terminate(process: subprocess.Popen | None) -> None:
     except subprocess.TimeoutExpired:
         process.kill()
         process.wait(timeout=5)
+
+
+def compact_traces(samples_path: Path, run_dir: Path, counters: list[str]) -> None:
+    """Convert monitor rows into one compact trace per requested counter.
+
+    For a single-counter --fast-sample run the monitor writes one aggregate row
+    per sample (record_index=-1). Store that aggregate in slot0 so the trace
+    still has the same 32-column schema; for ordinary per-instance runs keep
+    all 32 records ordered by record_index.
+    """
+    data: dict[str, dict[int, tuple[int, dict[int, float]]]] = {name: {} for name in counters}
+    with samples_path.open(newline="", encoding="utf-8") as stream:
+        for row in csv.DictReader(stream):
+            name = row.get("counter")
+            if name not in data:
+                continue
+            sample = int(row["sample"])
+            epoch_ns = int(row["epoch_ns"])
+            value = float(row["value"])
+            dimensions = row.get("dimensions", "")
+            record_index = int(row["record_index"])
+            entry = data[name].setdefault(sample, (epoch_ns, {}))
+            if record_index == -1 or dimensions.startswith("aggregate_records="):
+                entry[1][0] = value
+            else:
+                entry[1][record_index] = value
+    for name in counters:
+        fields = ["sample", "epoch_ns"] + [f"slot{slot}" for slot in range(32)]
+        with (run_dir / TRACE_NAMES[name]).open("w", newline="", encoding="utf-8") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fields, lineterminator="\n")
+            writer.writeheader()
+            for sample in sorted(data[name]):
+                epoch_ns, values = data[name][sample]
+                row = {"sample": sample, "epoch_ns": epoch_ns}
+                for slot in range(32):
+                    row[f"slot{slot}"] = values.get(slot, "")
+                writer.writerow(row)
 
 
 def build(out_dir: Path, llama_root: Path) -> tuple[Path, Path]:
@@ -87,6 +128,10 @@ def build(out_dir: Path, llama_root: Path) -> tuple[Path, Path]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", type=int, default=0)
+    parser.add_argument("--counters", default=",".join(COUNTERS),
+                        help="comma-separated subset of TCC_BUSY,TCC_CYCLE,TCC_EA_RDREQ_LEVEL")
+    parser.add_argument("--fast-sample", action="store_true",
+                        help="single-counter aggregate monitor output (required when testing short sample periods)")
     parser.add_argument("--llama-root", type=Path, default=DEFAULT_LLAMA_ROOT)
     parser.add_argument("--model", type=Path, default=DEFAULT_MODEL)
     parser.add_argument("--prompt", default=DEFAULT_PROMPT)
@@ -107,6 +152,11 @@ def main() -> int:
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args()
+    counters = [item.strip() for item in args.counters.split(",") if item.strip()]
+    if not counters or any(name not in COUNTERS for name in counters) or len(set(counters)) != len(counters):
+        parser.error("--counters must be a unique subset of TCC_BUSY,TCC_CYCLE,TCC_EA_RDREQ_LEVEL")
+    if args.fast_sample and len(counters) != 1:
+        parser.error("--fast-sample requires exactly one counter")
     llama_root = args.llama_root.expanduser().resolve()
     model_path = args.model.expanduser().resolve()
     out_dir = Path(args.out).resolve()
@@ -135,7 +185,8 @@ def main() -> int:
         "monitor_seconds": args.monitor_seconds,
         "period_us": args.period_us,
         "start_lead_seconds": args.start_lead_seconds,
-        "counters": list(COUNTERS),
+        "counters": counters,
+        "fast_sample": args.fast_sample,
         "victim": "manual llama.cpp prefill + greedy one-token decode; timestamps around llama_process + llama_synchronize",
         "ground_truth": "token_windows.csv: window index/phase/start/end ns/output token id/piece/EOS",
         "threat_model": "same-host same-account device counter monitor; device-level counters, not per-process attribution",
@@ -156,7 +207,8 @@ def main() -> int:
     if args.resume and plan_path.exists():
         previous = json.loads(plan_path.read_text(encoding="utf-8"))
         for key in ("device", "model", "prompt", "n_predict", "ngl", "warmup_tokens",
-                    "threads", "runs", "monitor_seconds", "period_us", "victim_gpus"):
+                    "threads", "runs", "monitor_seconds", "period_us", "victim_gpus",
+                    "counters", "fast_sample"):
             if previous.get(key) != plan.get(key):
                 print(f"RESUME_MISMATCH: {key}", file=sys.stderr)
                 return 2
@@ -186,7 +238,8 @@ def main() -> int:
         monitor_cmd = [
             str(monitor_bin), "--device", str(args.device),
             "--seconds", f"{args.monitor_seconds:.6f}", "--period-us", str(args.period_us),
-            "--counters", ",".join(COUNTERS), "--out", str(run_dir / "samples.csv"),
+            *(["--fast-sample"] if args.fast_sample else []),
+            "--counters", ",".join(counters), "--out", str(run_dir / "samples.csv"),
             "--ready-file", str(monitor_ready), "--start-file", str(start_path),
         ]
         victim_cmd = [str(victim_bin), str(model_path), str(start_path),
@@ -198,7 +251,7 @@ def main() -> int:
             with (run_dir / "monitor.log").open("w", encoding="utf-8") as monitor_log, \
                  (run_dir / "victim.log").open("w", encoding="utf-8") as victim_log:
                 monitor_env = os.environ.copy()
-                monitor_env["TCC_COUNTERS"] = ",".join(COUNTERS)
+                monitor_env["TCC_COUNTERS"] = ",".join(counters)
                 monitor_env["TCC_DEVICE_ORDINAL"] = str(args.device)
                 monitor = subprocess.Popen(monitor_cmd, cwd=run_dir,
                                            stdout=monitor_log, stderr=subprocess.STDOUT,
@@ -234,7 +287,7 @@ def main() -> int:
                     f"monitor selected device={selected.group(1)} but requested device={args.device}")
             if not (run_dir / "token_windows.csv").is_file():
                 raise RuntimeError("victim did not write token_windows.csv")
-            compact_traces(run_dir / "samples.csv", run_dir)
+            compact_traces(run_dir / "samples.csv", run_dir, counters)
             metadata = {
                 "run_id": run_id, "device": args.device,
                 "model": str(model_path), "prompt": args.prompt,
