@@ -219,7 +219,14 @@ python3 scripts/analyze_tcc_counter_scope_confirm.py \
 
 当前阶段结论和可直接引用的表述见[MI210 TCC 计数器跨进程可观测性结论](docs/tcc_counter_reverse_engineering_conclusion.md)。摘要：49 个 inventory TCC 名称中 42 个成功采集、7 个采集失败；screen 10 个有分离；confirm 覆盖 18 个关键 counter（4 mixed + 4 sham），TCC_BUSY 与 TCC_EA_RDREQ_LEVEL 确认，TCC_CYCLE 为时钟型且有偶发全零，另有四个 2–4 计数的微弱响应，8 个代表性零值 counter 在 dispatch 验证后仍全零。其余 24 个零值名称和 7 个失败名称尚未完成同等强度确认。
 
+## 下一步：LLM token 窗口识别（调研与首轮设计）
+
+按老师确认的目标，做 **token-window/position recognition**，不是 token 文本恢复：用 TCC_BUSY/TCC_CYCLE/EA-level 时间序列识别 prefill 大窗口与每个 decode step 的访存窗口，进而检测 token 边界、数量和 token rate。调研（含 Gao et al. 2505.06738、Time Will Tell、Early Bird、DSN-S 2026 memory-bandwidth side channel）和具体第一轮实验方案见[token window 调研与设计](docs/token_window_side_channel_survey.md)。
+
+第一步不是直接写分类器，而是：固定小模型 greedy manual decode，记录每 token forward 的 ground-truth 起止时间，同时用独立 monitor 采三 counter 时间序列；先验证 decode 窗口 vs gap 的 TCC 信号（AUC），再做窗口分割和 token 数量/边界误差。开始前运行文档里的环境 preflight。
+
 ## 当前三个研究方向的进展
+
 
 
 
