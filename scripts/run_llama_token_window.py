@@ -92,6 +92,8 @@ def main() -> int:
     parser.add_argument("--prompt", default=DEFAULT_PROMPT)
     parser.add_argument("--n-predict", type=int, default=64)
     parser.add_argument("--ngl", type=int, default=99)
+    parser.add_argument("--warmup", type=int, default=4,
+                        help="warmup prefill+decode tokens before the labelled window; KV cache is cleared")
     parser.add_argument("--victim-gpus", default="0",
                         help="ROCm visibility for the llama victim only, e.g. 0 (default) or 0,1; empty = all devices")
     parser.add_argument("--runs", type=int, default=10)
@@ -124,6 +126,7 @@ def main() -> int:
         "prompt": args.prompt,
         "n_predict": args.n_predict,
         "ngl": args.ngl,
+        "warmup_tokens": args.warmup,
         "victim_gpus": args.victim_gpus,
         "runs": args.runs,
         "monitor_seconds": args.monitor_seconds,
@@ -149,8 +152,8 @@ def main() -> int:
     plan_path = out_dir / "plan.json"
     if args.resume and plan_path.exists():
         previous = json.loads(plan_path.read_text(encoding="utf-8"))
-        for key in ("device", "model", "prompt", "n_predict", "ngl", "runs",
-                    "monitor_seconds", "period_us"):
+        for key in ("device", "model", "prompt", "n_predict", "ngl", "warmup_tokens", "runs",
+                    "monitor_seconds", "period_us", "victim_gpus"):
             if previous.get(key) != plan.get(key):
                 print(f"RESUME_MISMATCH: {key}", file=sys.stderr)
                 return 2
@@ -185,7 +188,7 @@ def main() -> int:
         ]
         victim_cmd = [str(victim_bin), str(model_path), str(start_path),
                       str(victim_ready), str(run_dir / "token_windows.csv"),
-                      args.prompt, str(args.n_predict), str(args.ngl)]
+                      args.prompt, str(args.n_predict), str(args.ngl), str(args.warmup)]
         monitor = victim = None
         try:
             with (run_dir / "monitor.log").open("w", encoding="utf-8") as monitor_log, \
@@ -232,6 +235,7 @@ def main() -> int:
                 "run_id": run_id, "device": args.device,
                 "model": str(model_path), "prompt": args.prompt,
                 "n_predict": args.n_predict, "ngl": args.ngl,
+                "warmup_tokens": args.warmup, "victim_gpus": args.victim_gpus,
                 "monitor_seconds": args.monitor_seconds,
                 "period_us": args.period_us, "status": "complete",
             }

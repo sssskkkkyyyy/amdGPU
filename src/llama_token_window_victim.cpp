@@ -83,9 +83,9 @@ std::string token_piece(const llama_vocab* vocab, llama_token id) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 8) {
+  if (argc != 8 && argc != 9) {
     std::fprintf(stderr,
-                 "usage: %s MODEL START_FILE READY_FILE OUTPUT_CSV PROMPT N_PREDICT N_GL\n",
+                 "usage: %s MODEL START_FILE READY_FILE OUTPUT_CSV PROMPT N_PREDICT N_GL [WARMUP_TOKENS]\n",
                  argv[0]);
     return 2;
   }
@@ -96,7 +96,9 @@ int main(int argc, char** argv) {
   const std::string prompt = argv[5];
   const int n_predict = std::atoi(argv[6]);
   const int n_gpu_layers = std::atoi(argv[7]);
-  if (model_path.empty() || prompt.empty() || n_predict <= 0 || n_gpu_layers < 0) {
+  const int warmup_tokens = argc == 9 ? std::atoi(argv[8]) : 0;
+  if (model_path.empty() || prompt.empty() || n_predict <= 0 || n_gpu_layers < 0 ||
+      warmup_tokens < 0) {
     std::fprintf(stderr, "ERROR: invalid model/prompt/n_predict/ngl\n");
     return 2;
   }
@@ -143,6 +145,30 @@ int main(int argc, char** argv) {
   llama_sampler* sampler = llama_sampler_chain_init(sampler_params);
   llama_sampler_chain_add(sampler, llama_sampler_init_greedy());
   llama_batch_ext* batch = llama_batch_ext_init(ctx);
+
+  // Warm up the prefill and single-token decode graphs before the labelled
+  // window, then clear the KV cache so the real prompt starts at position 0.
+  if (warmup_tokens > 0) {
+    batch_set_tokens(batch, prompt_tokens.data(), n_prompt, 0);
+    if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
+      std::fprintf(stderr, "ERROR: warmup prefill failed\n");
+      return 5;
+    }
+    llama_synchronize(ctx);
+    llama_token warm = llama_sampler_sample(sampler, ctx, -1);
+    for (int i = 1; i < warmup_tokens; ++i) {
+      batch_set_tokens(batch, &warm, 1, n_prompt + i - 1);
+      if (llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch) != 0) {
+        std::fprintf(stderr, "ERROR: warmup decode failed at %d\n", i);
+        return 5;
+      }
+      llama_synchronize(ctx);
+      warm = llama_sampler_sample(sampler, ctx, -1);
+    }
+    llama_memory_clear(llama_get_memory(ctx), true);
+    llama_synchronize(ctx);
+    std::fprintf(stderr, "warmup_complete warmup_tokens=%d kv_cleared=1\n", warmup_tokens);
+  }
 
   // The model/context/sampler are ready before signalling ready. The monitor
   // waits on the same future start file so its labelled window begins at the
