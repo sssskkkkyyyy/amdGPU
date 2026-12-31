@@ -194,6 +194,8 @@ python3 scripts/analyze_tcc_workload_fingerprint_v2.py \
 
 每个 run 输出 `trace_busy.csv`、`trace_cycle.csv`、`trace_ea_level.csv`，本地分析会给出三组特征在 9 类、atomic vs rest、idle vs active 上的比较。
 
+**clean-GPU 独立复现（03）**：108/108 run，新 seed 20261231。200 ms 窗口下 `busy_only` 91.94%、`busy_fraction` 94.93%、`busy_cycle` 96.08%、`all3` 97.00%（macro-F1 0.9697）；run-level all3 107/108。原 v2 的窗口 99.07% 没有精确复现，但三-counter 仍强、all3 最优、run-level 一致。100/500 ms 下 all3 分别为 96.53%/97.27%。见[clean-GPU 复现分析](docs/tcc_workload_fingerprint_03_clean_replication_analysis.md)。
+
 **v2 真实结果**：108/108 run，538 个 200 ms 窗口，按整个 run 分组。九类 `busy_only` 96.28%、`busy_fraction` 99.07%、`all3` 99.07%（macro-F1 0.9908）；run-level all3 107/108。主要增益来自 `TCC_BUSY/TCC_CYCLE` busy fraction；EA level 单独 85.1% 但在 busy+fraction 之上无额外增益。注意 v1（fast-instances 单 counter）与 v2（多 counter 非 fast）的 idle TCC_BUSY 基线差异很大（约 59.2M vs 0.16M/sample），需要独立复现和采集模式对照后才能做论文强结论。详见[v2 分析](docs/tcc_workload_fingerprint_02_analysis.md)。
 
 ## 计数器可见性确认（mixed + sham + dispatch 验证）
