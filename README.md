@@ -229,7 +229,12 @@ python3 scripts/analyze_tcc_counter_scope_confirm.py \
 
 3B smoke/Stage-0：5/5 run，每 run 64 个输出 token（1 prefill + 63 decode）；稳态 decode 约 5.6 ms/token，monitor 约 1.43 ms/sample（~3.8 samples/token）。稳态 token 窗口内 TCC_BUSY 是**短 spike**（通常每个窗口 1–2 个 >1e9 的高采样，其余接近 idle 1.1e8），窗口均值约 9.3–9.9e9。Busy fraction（TCC_BUSY/TCC_CYCLE）稳态窗口均值 0.171–0.185，idle 0.0020–0.0021（约 84–91×）。简单阈值聚类在排除 prefill+前两次 decode 后检测 57–60 个稳态簇（期望 61，匹配 58–60/61）。prefill 和前两次 decode 是 llama.cpp 初始 graph/runtime 开销，需 warmup 或单列。注意 1B victim.log 显示 llama.cpp 默认跨 ROCm0–3 分片，而 monitor 只看 device0；正式实验前要确认并考虑强制单卡。详见[3B Stage-0 分析](docs/token_window_05_3b_stage0_analysis.md)。
 
+## Token window Stage 0：单卡 Llama-3.2-3B
+
+`--victim-gpus 0` 已验证单卡（victim log 仅 ROCm0）。单卡 3B 稳态 decode ~5.14 ms/token，1 ms monitor 实际约 1.45 ms/sample（3–4 samples/token）。信号从四卡切分的短尖峰变为持续高 busy 平台（均约30–31e9 vs idle0.11e9，busy fraction约0.58 vs0.002），并在 token 边界出现周期性低谷（r01：autocorr lag4=0.745、FFT约182Hz、谷检测28/29匹配；r02较弱，2个窗口0采样）。当前瓶颈是采样密度，下一步用 `--period-us 500` 做5-run测试，并加 warmup。详见[单卡 Stage-0 分析](docs/token_window_06_single_gpu_stage0_analysis.md)。
+
 ## 当前三个研究方向的进展
+
 
 
 
