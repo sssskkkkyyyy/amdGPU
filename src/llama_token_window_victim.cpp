@@ -83,9 +83,9 @@ std::string token_piece(const llama_vocab* vocab, llama_token id) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 8 && argc != 9) {
+  if (argc != 8 && argc != 9 && argc != 10) {
     std::fprintf(stderr,
-                 "usage: %s MODEL START_FILE READY_FILE OUTPUT_CSV PROMPT N_PREDICT N_GL [WARMUP_TOKENS]\n",
+                 "usage: %s MODEL START_FILE READY_FILE OUTPUT_CSV PROMPT N_PREDICT N_GL [WARMUP_TOKENS] [THREADS]\n",
                  argv[0]);
     return 2;
   }
@@ -96,9 +96,10 @@ int main(int argc, char** argv) {
   const std::string prompt = argv[5];
   const int n_predict = std::atoi(argv[6]);
   const int n_gpu_layers = std::atoi(argv[7]);
-  const int warmup_tokens = argc == 9 ? std::atoi(argv[8]) : 0;
+  const int warmup_tokens = argc >= 9 ? std::atoi(argv[8]) : 0;
+  const int threads = argc >= 10 ? std::atoi(argv[9]) : 0;
   if (model_path.empty() || prompt.empty() || n_predict <= 0 || n_gpu_layers < 0 ||
-      warmup_tokens < 0) {
+      warmup_tokens < 0 || threads < 0) {
     std::fprintf(stderr, "ERROR: invalid model/prompt/n_predict/ngl\n");
     return 2;
   }
@@ -133,6 +134,10 @@ int main(int argc, char** argv) {
   ctx_params.n_ctx = static_cast<uint32_t>(n_prompt + n_predict + 8);
   ctx_params.n_batch = static_cast<uint32_t>(n_prompt);
   ctx_params.no_perf = false;
+  if (threads > 0) {
+    ctx_params.n_threads = threads;
+    ctx_params.n_threads_batch = threads;
+  }
   llama_context* ctx = llama_init_from_model(model, ctx_params);
   if (ctx == nullptr) {
     std::fprintf(stderr, "ERROR: unable to create llama_context\n");
