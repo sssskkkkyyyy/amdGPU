@@ -1,0 +1,54 @@
+[
+  {
+    "mode": "3 counters / 1.0 ms",
+    "runs": 5,
+    "actual_dt_ms_range": [
+      1.418096,
+      1.471166
+    ],
+    "mean_samples_per_window_range": [
+      2.968,
+      3.704
+    ],
+    "zero_window_percent_mean": 3.0400000000000005
+  },
+  {
+    "mode": "3 counters / 0.5 ms",
+    "runs": 5,
+    "actual_dt_ms_range": [
+      0.952579,
+      0.987608
+    ],
+    "mean_samples_per_window_range": [
+      0.7931034482758621,
+      5.9655172413793105
+    ],
+    "zero_window_percent_mean": 23.44827586206896
+  },
+  {
+    "mode": "aggregate / 0.5 ms",
+    "runs": 5,
+    "actual_dt_ms_range": [
+      0.5951795,
+      0.6195015
+    ],
+    "mean_samples_per_window_range": [
+      7.976,
+      8.472
+    ],
+    "zero_window_percent_mean": 0.0
+  },
+  {
+    "mode": "aggregate / 0.4 ms",
+    "runs": 10,
+    "actual_dt_ms_range": [
+      0.490619,
+      0.512622
+    ],
+    "mean_samples_per_window_range": [
+      9.632,
+      10.144
+    ],
+    "zero_window_percent_mean": 0.0
+  }
+]

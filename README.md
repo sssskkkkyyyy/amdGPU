@@ -253,6 +253,8 @@ Warmup 已生效；threads=4 仍没有把三-counter monitor 实际采样从1.42
 
 10/10 完成，3B单卡、warmup4、threads4、128 tokens、TCC_BUSY fast aggregate、400µs。实际中位采样0.491–0.513ms，稳态每窗口9.63–10.14个sample，0个0-sample窗口。仅从 trace 的 TCC_BUSY 做自适应活动区、自相关基频（选最小强 lag，所有 run=10 samples≈5ms）、3点平滑谷检测；ground truth 只用于评估。127个decode窗口上：precision0.9977、recall0.9992、F1 0.9984，8/10 run计数精确（另两个各多1个谷），边界中位误差约0.70ms。独立 dataset11（5 run）不调参验证：F1 0.9984、边界0.69ms。prefill不计入decode目标。详见[12 分析](docs/token_window_12_formal_detection_analysis.md)，脚本 `scripts/analyze_llama_token_window.py`。仍需换prompt/model/输出长度做泛化；当前是强初步端到端结果。
 
+Token-window 配图（`figures/token_window/`）：`fig01_trace_and_detection_example.png` 是 r01 全 trace + 35ms 放大（ground-truth 窗口 + 盲谷检测）；`fig02_sampling_density.png` 是采样密度/漏窗对比；`fig03_periodicity_and_detection.png` 是 10-run 自相关曲线与计数误差。绘图脚本 `scripts/plot_token_window_figures.py`，数据摘要 `figures/token_window/figure_data_summary.json`。
+
 ## 当前三个研究方向的进展
 
 
