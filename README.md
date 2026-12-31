@@ -225,7 +225,12 @@ python3 scripts/analyze_tcc_counter_scope_confirm.py \
 
 第一步不是直接写分类器，而是：固定小模型 greedy manual decode，记录每 token forward 的 ground-truth 起止时间，同时用独立 monitor 采三 counter 时间序列；先验证 decode 窗口 vs gap 的 TCC 信号（AUC），再做窗口分割和 token 数量/边界误差。开始前运行文档里的环境 preflight。
 
+## Token window Stage 0：Llama-3.2-3B + 1 ms TCC
+
+3B smoke/Stage-0：5/5 run，每 run 64 个输出 token（1 prefill + 63 decode）；稳态 decode 约 5.6 ms/token，monitor 约 1.43 ms/sample（~3.8 samples/token）。稳态 token 窗口内 TCC_BUSY 是**短 spike**（通常每个窗口 1–2 个 >1e9 的高采样，其余接近 idle 1.1e8），窗口均值约 9.3–9.9e9。Busy fraction（TCC_BUSY/TCC_CYCLE）稳态窗口均值 0.171–0.185，idle 0.0020–0.0021（约 84–91×）。简单阈值聚类在排除 prefill+前两次 decode 后检测 57–60 个稳态簇（期望 61，匹配 58–60/61）。prefill 和前两次 decode 是 llama.cpp 初始 graph/runtime 开销，需 warmup 或单列。注意 1B victim.log 显示 llama.cpp 默认跨 ROCm0–3 分片，而 monitor 只看 device0；正式实验前要确认并考虑强制单卡。详见[3B Stage-0 分析](docs/token_window_05_3b_stage0_analysis.md)。
+
 ## 当前三个研究方向的进展
+
 
 
 
