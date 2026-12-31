@@ -65,8 +65,12 @@ def build(out_dir: Path, llama_root: Path) -> tuple[Path, Path]:
         [str(gxx), "-O3", "-std=c++17", "-pthread",
          f"-I{include_dir}", f"-I{llama_root / 'ggml' / 'include'}",
          str(ROOT / "src" / "llama_token_window_victim.cpp"),
-         f"-L{lib_dir}", f"-Wl,-rpath,{lib_dir}",
-         "-llama", "-lggml", "-lggml-base", "-lggml-cpu", "-lggml-hip",
+         f"-Wl,-rpath,{lib_dir}",
+         str(lib_dir / "libllama.so"),
+         str(lib_dir / "libggml.so"),
+         str(lib_dir / "libggml-base.so"),
+         str(lib_dir / "libggml-cpu.so"),
+         str(lib_dir / "libggml-hip.so"),
          "-o", str(victim)],
     ]
     with (out_dir / "build.log").open("w", encoding="utf-8") as log:
