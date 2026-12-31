@@ -92,6 +92,8 @@ def main() -> int:
     parser.add_argument("--prompt", default=DEFAULT_PROMPT)
     parser.add_argument("--n-predict", type=int, default=64)
     parser.add_argument("--ngl", type=int, default=99)
+    parser.add_argument("--victim-gpus", default="0",
+                        help="ROCm visibility for the llama victim only, e.g. 0 (default) or 0,1; empty = all devices")
     parser.add_argument("--runs", type=int, default=10)
     parser.add_argument("--monitor-seconds", type=float, default=3.0)
     parser.add_argument("--period-us", type=int, default=1000)
@@ -122,6 +124,7 @@ def main() -> int:
         "prompt": args.prompt,
         "n_predict": args.n_predict,
         "ngl": args.ngl,
+        "victim_gpus": args.victim_gpus,
         "runs": args.runs,
         "monitor_seconds": args.monitor_seconds,
         "period_us": args.period_us,
@@ -194,8 +197,15 @@ def main() -> int:
                                            stdout=monitor_log, stderr=subprocess.STDOUT,
                                            env=monitor_env)
                 wait_ready(monitor_ready, monitor, 180, "monitor")
+                victim_env = os.environ.copy()
+                for key in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "GPU_DEVICE_ORDINAL"):
+                    victim_env.pop(key, None)
+                if args.victim_gpus:
+                    victim_env["ROCR_VISIBLE_DEVICES"] = args.victim_gpus
+                    victim_env["HIP_VISIBLE_DEVICES"] = args.victim_gpus
                 victim = subprocess.Popen(victim_cmd, cwd=run_dir,
-                                          stdout=victim_log, stderr=subprocess.STDOUT)
+                                          stdout=victim_log, stderr=subprocess.STDOUT,
+                                          env=victim_env)
                 wait_ready(victim_ready, victim, 600, "LLM victim")
                 wall_now = time.time()
                 steady_now = time.monotonic()
