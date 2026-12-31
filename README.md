@@ -245,7 +245,12 @@ Warmup 已生效；threads=4 仍没有把三-counter monitor 实际采样从1.42
 
 5/5 run，3B单卡、warmup4、threads4、128 tokens、只采 TCC_BUSY（aggregate row 1/sample）。实际采样间隔0.595–0.620ms，稳态每窗口7.98–8.47个sample，0个0-sample窗口（5/5）。稳态 TCC_BUSY~31.7–33.2e9 vs idle0.16–0.17e9（~193–206×）。全部5个run都恢复约187–196Hz token频率：lag 8–9自相关峰值0.625–0.868；FFT峰对应。简单谷检测全窗口匹配但2–30个多检，属于分割算法待调参。Stage-0正式成功：采样密度问题由减少输出行数解决。下一步：正式10 runs + Stage-1分割评估。详见[09 分析](docs/token_window_09_fast500us_analysis.md)。
 
+## Token window 11：单 counter fast aggregate，400 µs
+
+5/5 run，实际采样中位0.499–0.516ms（约0.50ms），每稳态token窗口9.44–9.98个sample，0个0-sample窗口；稳态TCC_BUSY 32.6–33.9e9 vs idle0.19–0.20e9（~166–170×）。全部5个run自相关峰在lag10（约5ms），峰值0.465–0.807；FFT基频/谐波因run而异。谷检测仍多检（137–189 detect vs125 expected，全125匹配），需Stage-1调参。500µs(~0.60ms,8点)与400µs(~0.50ms,10点)均稳定，400µs可用于正式10-run。详见[11 分析](docs/token_window_11_fast400us_analysis.md)。
+
 ## 当前三个研究方向的进展
+
 
 
 
