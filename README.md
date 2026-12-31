@@ -249,7 +249,12 @@ Warmup 已生效；threads=4 仍没有把三-counter monitor 实际采样从1.42
 
 5/5 run，实际采样中位0.499–0.516ms（约0.50ms），每稳态token窗口9.44–9.98个sample，0个0-sample窗口；稳态TCC_BUSY 32.6–33.9e9 vs idle0.19–0.20e9（~166–170×）。全部5个run自相关峰在lag10（约5ms），峰值0.465–0.807；FFT基频/谐波因run而异。谷检测仍多检（137–189 detect vs125 expected，全125匹配），需Stage-1调参。500µs(~0.60ms,8点)与400µs(~0.50ms,10点)均稳定，400µs可用于正式10-run。详见[11 分析](docs/token_window_11_fast400us_analysis.md)。
 
+## Token window 12：正式 10-run 与首个盲检测器
+
+10/10 完成，3B单卡、warmup4、threads4、128 tokens、TCC_BUSY fast aggregate、400µs。实际中位采样0.491–0.513ms，稳态每窗口9.63–10.14个sample，0个0-sample窗口。仅从 trace 的 TCC_BUSY 做自适应活动区、自相关基频（选最小强 lag，所有 run=10 samples≈5ms）、3点平滑谷检测；ground truth 只用于评估。127个decode窗口上：precision0.9977、recall0.9992、F1 0.9984，8/10 run计数精确（另两个各多1个谷），边界中位误差约0.70ms。独立 dataset11（5 run）不调参验证：F1 0.9984、边界0.69ms。prefill不计入decode目标。详见[12 分析](docs/token_window_12_formal_detection_analysis.md)，脚本 `scripts/analyze_llama_token_window.py`。仍需换prompt/model/输出长度做泛化；当前是强初步端到端结果。
+
 ## 当前三个研究方向的进展
+
 
 
 
