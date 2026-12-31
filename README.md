@@ -241,7 +241,12 @@ Warmup 生效：prefill 从 242–271ms 降到 13–15ms，decode2 从26ms降到
 
 Warmup 已生效；threads=4 仍没有把三-counter monitor 实际采样从1.42–1.47ms降到1ms，r01/r02 分别有9/8个（共125）稳态窗口0 sample。稳态 TCC_BUSY ~30–31e9 vs idle0.11e9、busy fraction ~0.58 vs0.002，信号仍强；但 token 谷/周期性在 r01/r02 很弱、r03/r04 中等、r05 强（lag4 autocorr0.74，谷匹配125/125）。因此下一步不再压三-counter 的采样周期，改为只采 TCC_BUSY + `--fast-sample` 单聚合行/sample，再试500µs。runner 已支持 `--counters` 和 `--fast-sample`。详见[08 分析](docs/token_window_08_threads_analysis.md)。
 
+## Token window 09：单 counter `--fast-sample`，500 µs，成功解除采样瓶颈
+
+5/5 run，3B单卡、warmup4、threads4、128 tokens、只采 TCC_BUSY（aggregate row 1/sample）。实际采样间隔0.595–0.620ms，稳态每窗口7.98–8.47个sample，0个0-sample窗口（5/5）。稳态 TCC_BUSY~31.7–33.2e9 vs idle0.16–0.17e9（~193–206×）。全部5个run都恢复约187–196Hz token频率：lag 8–9自相关峰值0.625–0.868；FFT峰对应。简单谷检测全窗口匹配但2–30个多检，属于分割算法待调参。Stage-0正式成功：采样密度问题由减少输出行数解决。下一步：正式10 runs + Stage-1分割评估。详见[09 分析](docs/token_window_09_fast500us_analysis.md)。
+
 ## 当前三个研究方向的进展
+
 
 
 
