@@ -233,7 +233,12 @@ python3 scripts/analyze_tcc_counter_scope_confirm.py \
 
 `--victim-gpus 0` 已验证单卡（victim log 仅 ROCm0）。单卡 3B 稳态 decode ~5.14 ms/token，1 ms monitor 实际约 1.45 ms/sample（3–4 samples/token）。信号从四卡切分的短尖峰变为持续高 busy 平台（均约30–31e9 vs idle0.11e9，busy fraction约0.58 vs0.002），并在 token 边界出现周期性低谷（r01：autocorr lag4=0.745、FFT约182Hz、谷检测28/29匹配；r02较弱，2个窗口0采样）。当前瓶颈是采样密度，下一步用 `--period-us 500` 做5-run测试，并加 warmup。详见[单卡 Stage-0 分析](docs/token_window_06_single_gpu_stage0_analysis.md)。
 
+## Token window 07：warmup 4 + 单卡 500 µs 测试
+
+Warmup 生效：prefill 从 242–271ms 降到 13–15ms，decode2 从26ms降到7–13ms。但 500µs nominal 采样不稳定：r01/r04 的 monitor cadence 崩坏，18/29 与13/29 稳态窗口没有 sample；平均间隔仍0.95–1.0ms但出现多毫秒 stalls。因此正式实验不用500µs。稳定 run r02/r03 中信号仍强：busy ~29–30e9 vs idle0.16e9，busy fraction 0.546–0.548 vs0.003，谷匹配27/29、29/29。新增 `--threads`（默认4）限制 llama victim CPU 线程为 monitor 留调度余量。下一步：3B单卡、warmup4、period1000、threads4、n_predict128、5 runs。详见[07 分析](docs/token_window_07_warmup_500us_analysis.md)。
+
 ## 当前三个研究方向的进展
+
 
 
 
